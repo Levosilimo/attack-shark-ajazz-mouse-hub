@@ -155,25 +155,20 @@ function currentColor() {
 function renderTitlebar() {
   const st = S.status;
   const spec = activeSpec();
+  const detectedSpec = st.detected_model
+    ? S.catalog.models.find((m) => m.id === st.detected_model) ?? null
+    : null;
   const batt = st.battery;
   titlebar.replaceChildren(
     h("div", { class: "brand" },
       h("div", { class: "logo", style: `--logo-led:${currentColor()}`, html: logoSvg }),
       h("div", {}, h("strong", {}, t("app_title")), h("small", {}, `${spec.name} · ${spec.sensor}`))),
     h("div", { class: "tb-right" },
-      h("select", {
-        class: "lang",
-        title: t("model_label"),
-        "aria-label": t("model_label"),
-        onchange: async (e: Event) => {
-          const next = (e.target as HTMLSelectElement).value as MouseModel;
-          S.status = await api.setModel(next);
-          syncProfileToModel(activeSpec());
-          logCmd("model", `model set ${next}`);
-          renderAll();
-        },
-      }, ...S.catalog.models.map((m) =>
-        h("option", { value: m.id, selected: m.id === st.model }, m.short_name))),
+      h("div", {
+        class: "model-badge",
+        role: "status",
+        title: detectedSpec ? `${detectedSpec.name} · ${detectedSpec.sensor}` : t("model_detected"),
+      }, `${t("model_detected")}: `, h("strong", {}, detectedSpec ? detectedSpec.short_name : "--")),
       h("div", { class: `status ${st.connected ? "ok" : "wait"}` },
         h("span", { class: "seg-cell" }, st.connected ? icon(linkIcon(st.link)) : h("i", { class: "dot" }),
           st.connected ? t(`link_${st.link}`) : t("searching")),
@@ -788,14 +783,33 @@ function viewAdvanced() {
   api.preview(S.profile).then((rows) => pre.replaceChildren(
     ...rows.map(([name, hex]) => h("div", {}, h("strong", {}, name), h("code", {}, hex)))));
   const usb = S.status.link === "wired" || S.status.link === "dongle";
+  const modelSelect = h("select", {
+    id: "advanced-model-select",
+    name: "model",
+    "aria-describedby": "advanced-model-note",
+    onchange: async (e: Event) => {
+      const next = (e.target as HTMLSelectElement).value as MouseModel;
+      S.status = await api.setModel(next);
+      syncProfileToModel(activeSpec());
+      logCmd("model", `model set ${next}`);
+      renderAll();
+    },
+  }, ...S.catalog.models.map((m) =>
+    h("option", { value: m.id, selected: m.id === S.status.model }, `${m.name} (${m.sensor})`)));
   return card(t("tab_advanced"),
+      h("div", { class: "field" },
+        h("label", { class: "label", for: "advanced-model-select" }, h("span", {}, t("model_override_label"))),
+        modelSelect,
+        h("p", { id: "advanced-model-note", class: "note" }, t("model_override_note")),
+      ),
+      h("div", { class: "rule" }),
       h("p", { class: "note warn" }, t("read_warn")),
-      h("button", { class: "ghost", disabled: !usb || S.status.busy, onclick: async () => {
+      h("button", { type: "button", class: "ghost", disabled: !usb || S.status.busy, onclick: async () => {
         if (!confirm(t("read_warn"))) return;
         try { await api.readFromDevice(); S.dirty = false; logCmd("read", "device read --all"); await reloadStore(); toast(t("read_ok")); }
         catch (e) { toast(String(e), "err"); }
       } }, icon("read"), t("read_btn")),
-      h("button", { class: "ghost", title: t("apply_all_note"), disabled: !S.status.connected || S.status.busy, onclick: () => apply(true) }, icon("upload"), t("apply_all")),
+      h("button", { type: "button", class: "ghost", title: t("apply_all_note"), disabled: !S.status.connected || S.status.busy, onclick: () => apply(true) }, icon("upload"), t("apply_all")),
       h("details", { class: "packets-box" }, h("summary", {}, t("packets")), h("p", { class: "note" }, t("packets_note")), pre),
   );
 }
