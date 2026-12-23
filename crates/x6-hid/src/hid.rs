@@ -165,12 +165,65 @@ fn retry_stall<T>(mut op: impl FnMut() -> hidapi::HidResult<T>) -> hidapi::HidRe
 }
 
 #[derive(Default)]
-struct AckState {
+pub(crate) struct AckState {
     /// (report id, ok) of the last ACK received.
     last: Option<(u8, bool)>,
 }
 
-type Ack = Arc<(Mutex<AckState>, Condvar)>;
+pub(crate) type Ack = Arc<(Mutex<AckState>, Condvar)>;
+
+pub(crate) fn new_ack() -> Ack {
+    Arc::new((Mutex::new(AckState::default()), Condvar::new()))
+}
+
+pub(crate) fn ack_clear(ack: &Ack) {
+    ack.0.lock().unwrap().last = None;
+}
+
+pub(crate) fn ack_note(ack: &Ack, msg: &MonitorMsg) {
+    if let MonitorMsg::Event { event: DeviceEvent::Ack { ok, report }, .. } = msg {
+        let (l, cv) = &**ack;
+        l.lock().unwrap().last = Some((*report, *ok));
+        cv.notify_all();
+    }
+}
+
+pub(crate) fn ack_wait(ack: &Ack, report: u8, timeout: Duration) -> Option<bool> {
+    let (lock, cv) = &**ack;
+    let deadline = Instant::now() + timeout;
+    let mut st = lock.lock().unwrap();
+    loop {
+        if let Some((id, ok)) = st.last {
+            if id == report {
+                return Some(ok);
+            }
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        st = cv.wait_timeout(st, deadline - now).unwrap().0;
+    }
+}
+
+pub(crate) fn send_with_ack_retry(
+    mut write: impl FnMut() -> Result<()>,
+    report: u8,
+    ack: &Ack,
+    attempts: u32,
+    timeout: Duration,
+) -> Result<()> {
+    for _ in 0..attempts {
+        ack_clear(ack);
+        write()?;
+        match ack_wait(ack, report, timeout) {
+            Some(true) => return Ok(()),
+            Some(false) => return Err(Error::Rejected(report)),
+            None => {}
+        }
+    }
+    Err(Error::NoAck(report))
+}
 
 pub trait HidSink {
     fn send_feature(&self, bytes: &[u8]) -> hidapi::HidResult<()>;
@@ -227,25 +280,11 @@ impl<S: HidSink> HidChannel<S> {
     }
 
     fn clear_ack(&self) {
-        self.ack.0.lock().unwrap().last = None;
+        ack_clear(&self.ack);
     }
 
     fn wait_ack(&self, report: u8, timeout: Duration) -> Option<bool> {
-        let (lock, cv) = &*self.ack;
-        let deadline = Instant::now() + timeout;
-        let mut st = lock.lock().unwrap();
-        loop {
-            if let Some((id, ok)) = st.last {
-                if id == report {
-                    return Some(ok);
-                }
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return None;
-            }
-            st = cv.wait_timeout(st, deadline - now).unwrap().0;
-        }
+        ack_wait(&self.ack, report, timeout)
     }
 
     fn write_once(&self, pkt: &Packet, wireless: bool) -> Result<()> {
@@ -410,11 +449,7 @@ fn monitor_loop(dev: hidapi::HidDevice, ack: Ack, stop: Arc<AtomicBool>, on_msg:
             Ok(0) => continue,
             Ok(n) => {
                 let msg = MonitorMsg::from_report(&buf[..n]);
-                if let MonitorMsg::Event { event: DeviceEvent::Ack { ok, report }, .. } = &msg {
-                    let (l, cv) = &*ack;
-                    l.lock().unwrap().last = Some((*report, *ok));
-                    cv.notify_all();
-                }
+                ack_note(&ack, &msg);
                 on_msg(msg);
             }
             Err(e) => {
@@ -684,6 +719,60 @@ mod tests {
         let state = channel.sink.state.lock().unwrap();
         assert_eq!(state.gets, vec![(0xA0, 8), (0x09, 131)]);
         assert_eq!(result, macro_bytes);
+    }
+
+    #[test]
+    fn ack_retry_is_table_driven() {
+        enum Want {
+            Ok,
+            Rejected(u8),
+            NoAck(u8),
+        }
+        let cases = [
+            ("success_after_retry", 2, 3, Some((0x09, true)), Want::Ok),
+            ("rejected", 1, 3, Some((0x09, false)), Want::Rejected(0x09)),
+            ("no_ack", 2, 2, None, Want::NoAck(0x09)),
+            ("wrong_report_ignored", 1, 1, Some((0x08, true)), Want::NoAck(0x09)),
+        ];
+        for (name, expected_writes, attempts, response, want) in cases {
+            let ack = new_ack();
+            let writes = Arc::new(Mutex::new(0u32));
+            let writes_for_write = writes.clone();
+            let ack_for_ack = ack.clone();
+            let result = send_with_ack_retry(
+                move || {
+                    let mut w = writes_for_write.lock().unwrap();
+                    *w += 1;
+                    if *w >= expected_writes {
+                        if let Some((report, ok)) = response {
+                            let ack = ack_for_ack.clone();
+                            thread::spawn(move || {
+                                thread::sleep(Duration::from_millis(5));
+                                ack_note(
+                                    &ack,
+                                    &MonitorMsg::Event { device_id: 0, event: DeviceEvent::Ack { ok, report } },
+                                );
+                            });
+                        }
+                    }
+                    Ok(())
+                },
+                0x09,
+                &ack,
+                attempts,
+                Duration::from_millis(20),
+            );
+            let passed = match (result, &want) {
+                (Ok(()), Want::Ok) => true,
+                (Err(Error::Rejected(r)), Want::Rejected(expected)) => r == *expected,
+                (Err(Error::NoAck(r)), Want::NoAck(expected)) => r == *expected,
+                _ => false,
+            };
+            assert!(passed, "{name}");
+            if matches!(want, Want::Ok | Want::NoAck(_)) {
+                assert_eq!(*writes.lock().unwrap(), expected_writes.min(attempts), "{name}");
+            }
+        }
     }
 
     #[test]

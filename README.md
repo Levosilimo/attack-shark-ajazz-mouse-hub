@@ -19,6 +19,8 @@ An open-source replacement for the official **Attack Shark** desktop software on
 
 Wired USB connections detect the model immediately from the USB PID. Over the shared `1D57:FA60` 2.4 GHz receiver, the app detects the active mouse from the `device_id` byte in Input Report `0x03`, and also provides a manual model selector in the title bar. For models with a TFT charging dock screen (such as **Ajazz AJ159 APEX**), OpenMouse HUB natively connects to the dock screen interface (`3151:5007`) to synchronize system date/time and upload custom `128x128` RGB565 images to slots 1-5.
 
+The X1 support in this tree is verified for wired `1D57:2111`, dongle `1D57:FA60`, and BLE `045E:00B1` (`X1-BT1`). The official v4 installer also lists a newer `3151:5032` X1 configuration (`mouse_pan1080_g16_3395_1k_1k`); that variant is not supported yet.
+
 ## Screenshots
 
 ![Button configuration and all eight DPI stages](docs/screenshots/buttons-dpi.png)
@@ -87,7 +89,13 @@ cargo test --workspace --locked
 cargo run -p x6-hid --bin x6ctl -- list
 cargo run -p x6-hid --bin x6ctl -- --model x11 packets
 cargo run -p x6-hid --bin x6ctl -- --model x1 packets
+cargo run -p x6-hid --bin x6ctl -- --model x1 --dry-run --json apply profile.json
 ```
+
+`x6ctl` flags:
+- `--dry-run` (with `apply` or `reset`): print the encoded reports without opening a device.
+- `--json`: machine-readable output for `list`, `packets`, `apply`, `reset`, `read`, and `ble`; progress and status events stay on stderr.
+- `--model x6|x11|x1|x11pro|x11se`: select the model when no device is opened or the model cannot be detected.
 
 ## Credits
 

@@ -22,6 +22,18 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ")
 }
 
+macro_rules! outln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        if let Err(e) = writeln!(std::io::stdout(), $($arg)*) {
+            if e.kind() == std::io::ErrorKind::BrokenPipe {
+                return Ok(());
+            }
+            return Err(e.to_string());
+        }
+    }};
+}
+
 fn load_profile(path: Option<&String>, model: MouseModel) -> Result<Profile, String> {
     match path {
         None => Ok(model.default_profile()),
@@ -48,10 +60,10 @@ fn print_packets(pkts: &[Packet], model: MouseModel, json: bool) -> Result<(), S
             "model": model,
             "packets": pkts.iter().map(packet_value).collect::<Vec<_>>(),
         });
-        println!("{}", serde_json::to_string_pretty(&v).unwrap());
+        outln!("{}", serde_json::to_string_pretty(&v).unwrap());
     } else {
         for pkt in pkts {
-            println!("{:?}\n  {}", pkt.section, hex(&packets::wire_bytes(&pkt.bytes)));
+            outln!("{:?}\n  {}", pkt.section, hex(&packets::wire_bytes(&pkt.bytes)));
         }
     }
     Ok(())
@@ -135,10 +147,10 @@ fn run(args: &[String]) -> Result<(), String> {
                     })
                     .collect();
                 let v = serde_json::json!({"devices": hid, "candidates": candidates});
-                println!("{}", serde_json::to_string_pretty(&v).unwrap());
+                outln!("{}", serde_json::to_string_pretty(&v).unwrap());
             } else {
                 for d in entries {
-                    println!(
+                    outln!(
                         "{:04x}:{:04x} iface={} usage_page=0x{:04x} usage=0x{:04x} {}",
                         d.vendor_id(),
                         d.product_id(),
@@ -149,7 +161,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     );
                 }
                 for c in candidates {
-                    println!("-> {}", serde_json::to_string(&c).unwrap());
+                    outln!("-> {}", serde_json::to_string(&c).unwrap());
                 }
             }
             Ok(())
@@ -159,15 +171,15 @@ fn run(args: &[String]) -> Result<(), String> {
             Some(d) => {
                 if json {
                     let v = serde_json::json!({"found": true, "name": d.name, "address": d.address});
-                    println!("{}", serde_json::to_string_pretty(&v).unwrap());
+                    outln!("{}", serde_json::to_string_pretty(&v).unwrap());
                 } else {
-                    println!("found {} at {}", d.name, d.address);
+                    outln!("found {} at {}", d.name, d.address);
                 }
                 Ok(())
             }
             None => {
                 if json {
-                    println!("{}", serde_json::json!({"found": false}));
+                    outln!("{}", serde_json::json!({"found": false}));
                     Ok(())
                 } else {
                     Err("no connected BLE peripheral exposes characteristic 0xFEE3".into())
@@ -175,7 +187,7 @@ fn run(args: &[String]) -> Result<(), String> {
             }
         },
         Some("default-profile") => {
-            println!("{}", serde_json::to_string_pretty(&model.default_profile()).unwrap());
+            outln!("{}", serde_json::to_string_pretty(&model.default_profile()).unwrap());
             Ok(())
         }
         Some("catalog") => {
@@ -187,7 +199,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 "physical_buttons": model.spec().physical_buttons,
                 "models": MODEL_SPECS,
             });
-            println!("{}", serde_json::to_string_pretty(&v).unwrap());
+            outln!("{}", serde_json::to_string_pretty(&v).unwrap());
             Ok(())
         }
         Some("packets") => {
@@ -213,7 +225,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     "device": dev.info(),
                     "sent": pkts.len(),
                 });
-                println!("{}", serde_json::to_string_pretty(&v).unwrap());
+                outln!("{}", serde_json::to_string_pretty(&v).unwrap());
             }
             Ok(())
         }
@@ -233,7 +245,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     "device": dev.info(),
                     "sent": pkts.len(),
                 });
-                println!("{}", serde_json::to_string_pretty(&v).unwrap());
+                outln!("{}", serde_json::to_string_pretty(&v).unwrap());
             }
             Ok(())
         }
@@ -245,9 +257,9 @@ fn run(args: &[String]) -> Result<(), String> {
             let effective = dev.info().model.unwrap_or(model);
             let p = dev.read_profile_for(&effective.default_profile(), effective).map_err(|e| e.to_string())?;
             if json {
-                println!("{}", serde_json::to_string(&p).map_err(|e| e.to_string())?);
+                outln!("{}", serde_json::to_string(&p).map_err(|e| e.to_string())?);
             } else {
-                println!("{}", serde_json::to_string_pretty(&p).unwrap());
+                outln!("{}", serde_json::to_string_pretty(&p).unwrap());
             }
             Ok(())
         }
