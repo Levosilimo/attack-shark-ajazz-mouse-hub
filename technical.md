@@ -234,7 +234,7 @@ Example (factory profile):
 - Deep sleep spans 1 to 60 minutes. Its high nibble is stored in byte 4 and its low nibble in byte 5.
 - Speed: slider 4–8 in the original, so the values 5..1 travel.
 - Tags: "Sleep Time: X Min" shows `P+0x930 × 0.5` (`sub_4101f0`); "Deep Sleep Time: N Min" displays `P+0x92c` (`sub_410070`).
-- Debounce: the original slider is 2–25 (label `valor × 2` ms). X1 firmware accepts 0 and 1 as well (verified on wired hardware: ACK and exact readback for 0–4); OpenMouse HUB exposes 1–25 (2–50 ms) and keeps 0 out because 0 ms risks switch chatter. A 2 ms click test on the X1 produced clean press/release pairs with no duplicates.
+- Debounce: the byte is written directly from the slider. The original app exposes 2–25 and labels `valor × 2` ms (2 ms steps). Wired X1 hardware accepted bytes 0–4 with ACK and exact readback; OpenMouse HUB exposes 0–25: `0 = 0 ms (no debounce)` and `1–25 = 2–50 ms` by the original label. The byte-to-millisecond timing has not been independently measured; there is no 1 ms step in this encoding. A byte `1` (2 ms) click test produced clean press/release pairs with no duplicates.
 
 Modes (index → name in `lan/EN.xml`):
 

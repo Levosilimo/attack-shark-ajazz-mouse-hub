@@ -761,7 +761,7 @@ pub fn decode_lighting(b: &[u8], p: &mut Profile) -> Result<(), DecodeError> {
     l.color = Rgb::new(b[6], b[7], b[8]);
     p.power.deep_sleep_minutes = ((b[4] & 0xF0) | (b[5] >> 4)).clamp(1, 60);
     p.power.sleep_half_minutes = b[9].clamp(1, 60);
-    p.sensor.debounce = b[10].clamp(1, 25);
+    p.sensor.debounce = b[10].clamp(0, 25);
     Ok(())
 }
 
@@ -963,8 +963,8 @@ mod tests {
     }
 
     #[test]
-    fn debounce_minimum_roundtrip() {
-        for n in [1, 2, 4, 25] {
+    fn debounce_options_roundtrip() {
+        for n in [0, 1, 2, 4, 25] {
             let mut p = MouseModel::X1.default_profile();
             p.sensor.debounce = n;
             assert!(p.validate_for(MouseModel::X1).is_ok(), "validate {n}");
@@ -975,7 +975,7 @@ mod tests {
             assert_eq!(q.sensor.debounce, n);
         }
         let mut p = MouseModel::X1.default_profile();
-        p.sensor.debounce = 0;
+        p.sensor.debounce = 26;
         assert!(p.validate_for(MouseModel::X1).is_err());
     }
 
