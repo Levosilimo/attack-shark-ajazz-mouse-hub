@@ -60,8 +60,9 @@ export const mouseArt = (
   modelName = "Attack Shark",
 ) => {
   const zones = buttons
-    .filter((b) => b.slot in SLOT_COORDS)
-    .map((b) => ({ slot: b.slot, n: b.number, ...SLOT_COORDS[b.slot] }));
+    .map((b) => ({ b, c: b.key === "btn_side_front" ? SLOT_COORDS[6] : b.key === "btn_side_rear" ? SLOT_COORDS[7] : b.key === "btn_mode" ? SLOT_COORDS[4] : SLOT_COORDS[b.slot] }))
+    .filter((z) => z.c)
+    .map((z) => ({ slot: z.b.slot, n: z.b.number, ...z.c }));
   return `
 <div class="mouse-art">
   <img src="${mousePhoto}" alt="${modelName}" draggable="false"/>

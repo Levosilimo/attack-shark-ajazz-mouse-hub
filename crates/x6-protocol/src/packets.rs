@@ -946,6 +946,13 @@ mod tests {
     }
 
     #[test]
+    fn x1_default_keymap_matches_hardware_capture() {
+        let captured = "08 3b 01 02 00 00 03 00 00 04 00 00 0d 00 00 05 00 00 06 00 00 3c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0a 00 00 09 00 00 00 70";
+        let p = MouseModel::X1.default_profile();
+        assert_eq!(hex(&wire_bytes(&key_map(&p).bytes)), captured);
+    }
+
+    #[test]
     fn x1_dpi_split_40k_roundtrip() {
         let mut p = MouseModel::X1.default_profile();
         p.dpi.stages[0].dpi = 800;

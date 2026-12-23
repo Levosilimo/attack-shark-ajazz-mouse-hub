@@ -40,7 +40,8 @@ export interface ModelSpec {
 export type ButtonAction =
   | { type: "function"; id: number }
   | { type: "shortcut"; modifiers: number; key: number }
-  | { type: "macro" };
+  | { type: "macro" }
+  | { type: "unassigned" };
 
 export interface MacroEvent { code: number; down: boolean; delay_ms: number }
 export interface Macro { name: string; loops: number; repeat_mode: number; kind: number; events: MacroEvent[] }

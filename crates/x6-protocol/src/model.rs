@@ -87,6 +87,16 @@ pub const PHYSICAL_BUTTONS_6: [PhysicalButton; 6] = [
     PhysicalButton { number: 6, slot: 3, key: "btn_dpi" },
 ];
 
+pub const PHYSICAL_BUTTONS_X1: [PhysicalButton; 7] = [
+    PhysicalButton { number: 1, slot: 0, key: "btn_left" },
+    PhysicalButton { number: 2, slot: 1, key: "btn_right" },
+    PhysicalButton { number: 3, slot: 2, key: "btn_wheel" },
+    PhysicalButton { number: 4, slot: 5, key: "btn_side_front" },
+    PhysicalButton { number: 5, slot: 4, key: "btn_side_rear" },
+    PhysicalButton { number: 6, slot: 3, key: "btn_dpi" },
+    PhysicalButton { number: 7, slot: 6, key: "btn_mode" },
+];
+
 pub const MODEL_SPECS: [ModelSpec; 8] = [
     ModelSpec {
         id: MouseModel::X6,
@@ -161,7 +171,7 @@ pub const MODEL_SPECS: [ModelSpec; 8] = [
         dongle_pids: &[crate::PID_DONGLE],
         ble_pids: &[0x00B1],
         device_ids: &[0xB1],
-        physical_buttons: &PHYSICAL_BUTTONS_6,
+        physical_buttons: &PHYSICAL_BUTTONS_X1,
     },
     ModelSpec {
         id: MouseModel::X11Pro,
@@ -455,8 +465,19 @@ impl MouseModel {
             color,
         };
         let top_dpi = sp.dpi_max.min(26_000);
-        let default_funcs: [u8; crate::BUTTON_SLOTS] =
-            [0x01, 0x02, 0x03, 0x06, 0x07, 0x08, 0x04, 0x05, 0x34, 0, 0, 0, 0, 0, 0, 0, 0x0C, 0x0B];
+        let funcs: [Option<u8>; crate::BUTTON_SLOTS] = if self == MouseModel::X1 {
+            [
+                Some(0x01), Some(0x02), Some(0x03), Some(0x06), Some(0x05), Some(0x04), Some(0x34),
+                None, None, None, None, None, None, None, None, None,
+                Some(0x0C), Some(0x0B),
+            ]
+        } else {
+            [
+                Some(0x01), Some(0x02), Some(0x03), Some(0x06), Some(0x07), Some(0x08), Some(0x04), Some(0x05),
+                Some(0x34), Some(0), Some(0), Some(0), Some(0), Some(0), Some(0), Some(0),
+                Some(0x0C), Some(0x0B),
+            ]
+        };
         Profile {
             name: "Default".into(),
             dpi: DpiSettings {
@@ -483,9 +504,15 @@ impl MouseModel {
                 motion_sync: sp.has_motion_sync,
                 debounce: 4,
             },
-            buttons: default_funcs
+            buttons: funcs
                 .iter()
-                .map(|&id| ButtonBinding { action: ButtonAction::from_func_id(id), macro_def: None })
+                .map(|&id| ButtonBinding {
+                    action: match id {
+                        Some(id) => ButtonAction::from_func_id(id),
+                        None => ButtonAction::Unassigned,
+                    },
+                    macro_def: None,
+                })
                 .collect(),
         }
     }
@@ -545,4 +572,24 @@ pub fn paw3311_decode_stage(lo: u8, hi: u8, over_12k: bool, max_dpi: u16) -> u16
         return paw3311_slider_to_dpi(s).min(max_dpi);
     }
     800
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x1_physical_button_slots() {
+        let slots: Vec<u8> = MouseModel::X1.spec().physical_buttons.iter().map(|b| b.slot).collect();
+        assert_eq!(slots, vec![0, 1, 2, 5, 4, 3, 6]);
+    }
+
+    #[test]
+    fn default_buttons_are_unassigned_only_on_x1() {
+        let x1 = MouseModel::X1.default_profile();
+        assert_eq!(x1.buttons[7].action, ButtonAction::Unassigned);
+        assert_eq!(x1.buttons[15].action, ButtonAction::Unassigned);
+        let x6 = MouseModel::X6.default_profile();
+        assert_eq!(x6.buttons[7].action, ButtonAction::from_func_id(0x05));
+    }
 }

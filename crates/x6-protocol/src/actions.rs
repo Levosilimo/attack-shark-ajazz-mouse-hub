@@ -18,6 +18,8 @@ pub enum ButtonAction {
     Shortcut { modifiers: u8, key: u8 },
     /// Plays the macro stored for this button.
     Macro,
+    /// Slot not bound to any action (`00 00 00`).
+    Unassigned,
 }
 
 impl ButtonAction {
@@ -34,12 +36,16 @@ impl ButtonAction {
             Self::Function { id } => *id,
             Self::Shortcut { .. } => FUNC_SHORTCUT,
             Self::Macro => FUNC_MACRO,
+            Self::Unassigned => 0,
         }
     }
 
     /// Inverse of [`Self::firmware_bytes`] (used when reading back from the
     /// device). Predefined shortcuts such as Ctrl+C decode to their function.
     pub fn from_firmware(fw: [u8; 3]) -> Self {
+        if fw == [0, 0, 0] {
+            return Self::Unassigned;
+        }
         if let Some((id, _)) = FIRMWARE_TABLE.iter().find(|(id, b)| *b == fw && *id != FUNC_SHORTCUT) {
             return Self::from_func_id(*id);
         }
@@ -56,6 +62,9 @@ impl ButtonAction {
 
     /// Three bytes written for this button in the key-map report (0x08).
     pub fn firmware_bytes(&self, slot: usize) -> [u8; 3] {
+        if matches!(self, Self::Unassigned) {
+            return [0, 0, 0];
+        }
         let mut b = lookup(self.func_id());
         match self {
             Self::Shortcut { modifiers, key } => {
@@ -66,7 +75,7 @@ impl ButtonAction {
                 b[1] = 0;
                 b[2] = slot as u8 + 1;
             }
-            Self::Function { .. } => {}
+            Self::Function { .. } | Self::Unassigned => {}
         }
         b
     }
@@ -249,5 +258,11 @@ mod tests {
     #[test]
     fn unknown_id_is_zero() {
         assert_eq!(lookup(0xEE), [0, 0, 0]);
+    }
+
+    #[test]
+    fn unassigned_roundtrips_zeros() {
+        assert_eq!(ButtonAction::from_firmware([0, 0, 0]), ButtonAction::Unassigned);
+        assert_eq!(ButtonAction::Unassigned.firmware_bytes(7), [0, 0, 0]);
     }
 }

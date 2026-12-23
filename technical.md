@@ -303,6 +303,8 @@ Default functions of each slot (`0x41d9d0`) [OBS]:
 | 6 | `0x04` forward | | |
 | 7 | `0x05` back | | |
 
+The X1 has its own factory layout (captured on wired `1D57:2111`): slot 3 `0x06` DPI cycle, slot 4 `0x05` back, slot 5 `0x04` forward, slot 6 `0x3C` mode key, slots 7–15 unassigned (`00 00 00`), slot 16 wheel down, slot 17 wheel up. Physical buttons: slot 5 side front, slot 4 side rear, slot 3 DPI, slot 6 mode.
+
 **Physical button map [OBS]**. The original `MS/MS_1` layout and the `skins/ms_1/mouse/1..7.png` icons identify seven physical buttons.
 
 | No. on the official diagram | Physical button | Firmware slot (0-based) | Official control | Default function |
@@ -667,6 +669,7 @@ GET_FEATURE  <id>        → report with the same layout as the write
 
 - Implemented in `HidDevice::read_report` / `read_profile` and decoded in `packets::decode_*` (with round-trip tests).
 - Rust-shark reports that repeated reads or concurrent readers can lock the receiver for about one minute. The app places the operation under **Advanced**, requests confirmation, and waits 400 ms between reads.
+- Macro read (`0x09`, `param = slot + 1`) returns only the first 64 payload bytes because the `0x09` descriptor is 64 bytes. That covers the header, repeat/count fields and the first entries, but not the full 131-byte macro or its checksum, so `read` does not fetch macros. On wired X1, both a short macro and a 20-event macro with a long delay (count byte 21) were accepted with ACK `0x09` using the 500 ms wired spacing.
 
 ## 16. Security: blocked reports
 

@@ -42,6 +42,10 @@ const SLOT_HINT: Record<number, string> = {
   0: "left_click", 1: "right_click", 2: "wheel_click", 3: "dpi_cycle", 4: "dpi_up", 5: "dpi_down",
   6: "forward", 7: "backward", 8: "factory_0x34", 16: "scroll_down", 17: "scroll_up",
 };
+const SLOT_HINT_X1: Record<number, string> = {
+  0: "left_click", 1: "right_click", 2: "wheel_click", 3: "dpi_cycle", 4: "backward", 5: "forward",
+  6: "factory_0x34", 16: "scroll_down", 17: "scroll_up",
+};
 
 const HISTORY_KEY = "asmh-history";
 type Entry = { key: string; text: string };
@@ -389,13 +393,14 @@ function actionLabel(b: ButtonBinding) {
     return [...mods, keyName(a.key)].join(" + ");
   }
   if (a.type === "macro") return `${t("macro")}: ${b.macro_def?.name || "-"}`;
+  if (a.type === "unassigned") return t("unassigned");
   const info = S.catalog.actions.find((x) => x.id === a.id);
   return info ? tAction(info.key) : `0x${a.id.toString(16)}`;
 }
 
 function actionSelect(b: ButtonBinding) {
   const cats = [...new Set(S.catalog.actions.map((a) => a.category))];
-  const cur = b.action.type === "function" ? b.action.id : b.action.type === "shortcut" ? 0x10 : 0x11;
+  const cur = b.action.type === "function" ? b.action.id : b.action.type === "shortcut" ? 0x10 : b.action.type === "macro" ? 0x11 : -1;
   return h("select", {
     class: "big-select",
     onchange: (e: Event) => {
@@ -403,6 +408,7 @@ function actionSelect(b: ButtonBinding) {
       let a: ButtonAction;
       if (id === 0x10) a = { type: "shortcut", modifiers: 0, key: 0x04 };
       else if (id === 0x11) a = { type: "macro" };
+      else if (id === -1) a = { type: "unassigned" };
       else a = { type: "function", id };
       b.action = a;
       if (a.type === "macro" && !b.macro_def) b.macro_def = { name: "Macro", loops: 1, repeat_mode: 0, kind: 2, events: [] };
@@ -411,7 +417,8 @@ function actionSelect(b: ButtonBinding) {
   }, ...cats.map((c) => h("optgroup", { label: t(`cat_${c}`) },
     ...S.catalog.actions.filter((a) => a.category === c).map((a) =>
       h("option", { value: a.id, selected: a.id === cur, title: a.confirmed ? "" : t("unconfirmed") },
-        tAction(a.key) + (a.confirmed ? "" : " *"))))));
+        tAction(a.key) + (a.confirmed ? "" : " *"))))),
+    h("option", { value: -1, selected: cur === -1 }, t("unassigned")));
 }
 
 const bindingText = () =>
@@ -512,7 +519,8 @@ function viewButtons() {
   const b = S.profile.buttons[S.slot];
   const physInfo = phys.find((p) => p.slot === S.slot);
   const title = physInfo ? `${physInfo.number} · ${t(physInfo.key)}` : `${t("slot")} ${S.slot + 1}`;
-  const defaultHint = SLOT_HINT[S.slot] ? `${t("default_was")}: ${tAction(SLOT_HINT[S.slot])}` : null;
+  const hint = (activeSpec().id === "x1" ? SLOT_HINT_X1 : SLOT_HINT)[S.slot];
+  const defaultHint = hint ? `${t("default_was")}: ${tAction(hint)}` : null;
 
   const row = (slot: number, num: string, label: string) => {
     const bb = S.profile.buttons[slot];
