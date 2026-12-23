@@ -208,12 +208,8 @@ impl HidDevice {
     }
 
     fn write(&self, bytes: &[u8]) -> Result<()> {
-        check_writable(bytes[0])?;
-        let bytes = packets::wire_bytes(bytes);
-        log::debug!("SET_FEATURE {:02x?}", bytes);
         let dev = self.feature.lock().unwrap();
-        retry_stall(|| dev.send_feature_report(&bytes))?;
-        Ok(())
+        raw_send(&dev, bytes)
     }
 
     fn get(&self, report_id: u8, len: usize) -> Result<Vec<u8>> {
@@ -359,6 +355,19 @@ fn monitor_loop(dev: hidapi::HidDevice, ack: Ack, stop: Arc<AtomicBool>, on_msg:
     }
 }
 
+fn raw_send(dev: &hidapi::HidDevice, bytes: &[u8]) -> Result<()> {
+    check_writable(bytes)?;
+    let bytes = packets::wire_bytes(bytes);
+    log::debug!("SET_FEATURE {:02x?}", bytes);
+    retry_stall(|| dev.send_feature_report(&bytes))?;
+    Ok(())
+}
+
+fn open_dock(api: &HidApi) -> Result<hidapi::HidDevice> {
+    let path = discover_dock(api).ok_or(Error::Disconnected)?;
+    Ok(api.open_path(&path)?)
+}
+
 pub fn discover_dock(api: &HidApi) -> Option<CString> {
     let ifaces: Vec<&DeviceInfo> = api
         .device_list()
@@ -373,11 +382,9 @@ pub fn discover_dock(api: &HidApi) -> Option<CString> {
 }
 
 pub fn sync_dock_clock(api: &HidApi, year: u16, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> Result<()> {
-    let path = discover_dock(api).ok_or(Error::Disconnected)?;
-    let dev = api.open_path(&path)?;
+    let dev = open_dock(api)?;
     let pkt = packets::royuan_dock_clock(year, month, day, hour, minute, second);
-    retry_stall(|| dev.send_feature_report(&pkt.bytes))?;
-    Ok(())
+    raw_send(&dev, &pkt.bytes)
 }
 
 pub fn upload_dock_image(
@@ -388,13 +395,12 @@ pub fn upload_dock_image(
     rgba: &[u8],
     mut progress: impl FnMut(usize, usize),
 ) -> Result<usize> {
-    let path = discover_dock(api).ok_or(Error::Disconnected)?;
-    let dev = api.open_path(&path)?;
+    let dev = open_dock(api)?;
     let encoded = packets::encode_rgb565_column_major(rgba, width, height);
     let hdr = packets::royuan_dock_image_header(slot, 1, 0, encoded.len() as u32, 0, 0, width, height);
     let mut ready = false;
     for _ in 0..10 {
-        retry_stall(|| dev.send_feature_report(&hdr.bytes))?;
+        raw_send(&dev, &hdr.bytes)?;
         let mut resp = vec![0u8; 65];
         resp[0] = 0x00;
         let _ = retry_stall(|| dev.get_feature_report(&mut resp));
@@ -412,7 +418,7 @@ pub fn upload_dock_image(
     let total = chunks.len();
     for (i, pkt) in chunks.iter().enumerate() {
         thread::sleep(Duration::from_millis(3));
-        retry_stall(|| dev.send_feature_report(&pkt.bytes))?;
+        raw_send(&dev, &pkt.bytes)?;
         progress(i + 1, total);
     }
     Ok(total)

@@ -75,12 +75,8 @@ impl MonitorMsg {
 
 pub type Callback = Box<dyn Fn(MonitorMsg) + Send + Sync + 'static>;
 
-pub(crate) fn check_writable(report_id: u8) -> Result<()> {
-    if packets::WRITABLE_REPORTS.contains(&report_id) {
-        Ok(())
-    } else {
-        Err(Error::Forbidden(report_id))
-    }
+pub(crate) fn check_writable(bytes: &[u8]) -> Result<()> {
+    packets::check_writable(bytes).map_err(Error::Forbidden)
 }
 
 /// A connected mouse, whatever the transport.

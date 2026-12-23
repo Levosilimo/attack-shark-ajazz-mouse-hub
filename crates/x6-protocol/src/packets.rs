@@ -49,7 +49,31 @@ impl Packet {
     }
 }
 
-pub const WRITABLE_REPORTS: [u8; 8] = [0x00, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0C, READ_REQUEST_ID];
+pub const WRITABLE_REPORTS: [u8; 7] = [0x04, 0x05, 0x06, 0x08, 0x09, 0x0C, READ_REQUEST_ID];
+pub const ROYUAN_WRITABLE_COMMANDS: [u8; 6] = [0x04, 0x25, 0x28, 0x53, 0x54, 0xA5];
+pub const COMPX_WRITABLE_COMMANDS: [u8; 3] = [0x01, 0x04, 0x05];
+
+pub fn check_writable(bytes: &[u8]) -> Result<(), u8> {
+    match bytes {
+        [0x00, command, ..] if bytes.len() == 65 => {
+            if ROYUAN_WRITABLE_COMMANDS.contains(command) {
+                Ok(())
+            } else {
+                Err(*command)
+            }
+        }
+        [0x05, command, ..] if bytes.len() == 64 => {
+            if COMPX_WRITABLE_COMMANDS.contains(command) {
+                Ok(())
+            } else {
+                Err(*command)
+            }
+        }
+        [id, ..] if WRITABLE_REPORTS.contains(id) => Ok(()),
+        [] => Err(0),
+        [id, ..] => Err(*id),
+    }
+}
 pub const READ_REQUEST_ID: u8 = 0xA0;
 
 pub const fn descriptor_len(report_id: u8) -> Option<usize> {
@@ -741,6 +765,48 @@ pub fn decode_key_map(b: &[u8], p: &mut Profile) -> Result<(), DecodeError> {
 mod tests {
     use super::*;
     use crate::profile::{MacroEvent, Profile};
+
+    #[test]
+    fn writable_guard_by_family() {
+        let with_head = |len: usize, head: &[u8]| {
+            let mut v = vec![0u8; len];
+            v[..head.len()].copy_from_slice(head);
+            v
+        };
+        let mut allowed: Vec<Vec<u8>> = full_profile(&Profile::default(), true).into_iter().map(|p| p.bytes).collect();
+        allowed.push(read_request(0x04, 1));
+        allowed.push(macro_chunks(&macro_report(0, &Macro::default()), true)[0].clone());
+        allowed.extend(
+            full_profile_for(&MouseModel::Aj159Apex.default_profile(), MouseModel::Aj159Apex, true)
+                .into_iter()
+                .map(|p| p.bytes),
+        );
+        allowed.push(royuan_dock_clock(2026, 1, 1, 0, 0, 0).bytes);
+        allowed.push(royuan_dock_image_header(0, 1, 0, 8, 0, 0, 128, 128).bytes);
+        allowed.extend(royuan_dock_image_chunks(0, 1, 0, &[0u8; 8]).into_iter().map(|p| p.bytes));
+        allowed.extend(
+            full_profile_for(&MouseModel::Aj159.default_profile(), MouseModel::Aj159, true)
+                .into_iter()
+                .map(|p| p.bytes),
+        );
+        for bytes in &allowed {
+            assert_eq!(check_writable(bytes), Ok(()), "{bytes:02x?}");
+        }
+        let denied: Vec<(Vec<u8>, u8)> = vec![
+            (with_head(8, &[0x10]), 0x10),
+            (with_head(8, &[0x0B]), 0x0B),
+            (with_head(8, &[0x07]), 0x07),
+            (with_head(65, &[0x00, 0x10]), 0x10),
+            (with_head(65, &[0x00, 0x0B]), 0x0B),
+            (with_head(65, &[0x00, 0xFF]), 0xFF),
+            (with_head(64, &[0x05, 0x06]), 0x06),
+            (vec![], 0),
+            (vec![0x10], 0x10),
+        ];
+        for (bytes, command) in denied {
+            assert_eq!(check_writable(&bytes), Err(command), "{bytes:02x?}");
+        }
+    }
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ")

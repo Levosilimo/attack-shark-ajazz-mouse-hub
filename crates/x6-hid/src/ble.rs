@@ -103,7 +103,7 @@ impl BleDevice {
 
     /// Write the full logical report. The mouse does not ACK over BLE.
     pub fn send(&self, pkt: &Packet) -> Result<()> {
-        check_writable(pkt.report_id())?;
+        check_writable(&pkt.bytes)?;
         log::debug!("BLE write {:02x?}", pkt.bytes);
         self.rt
             .block_on(self.peripheral.write(&self.write_char, &pkt.bytes, WriteType::WithResponse))
