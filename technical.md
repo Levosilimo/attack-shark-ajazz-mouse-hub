@@ -670,6 +670,7 @@ GET_FEATURE  <id>        → report with the same layout as the write
 - Implemented in `HidDevice::read_report` / `read_profile` and decoded in `packets::decode_*` (with round-trip tests).
 - Rust-shark reports that repeated reads or concurrent readers can lock the receiver for about one minute. The app places the operation under **Advanced**, requests confirmation, and waits 400 ms between reads.
 - Macro read (`0x09`, `param = slot + 1`) returns only the first 64 payload bytes because the `0x09` descriptor is 64 bytes. That covers the header, repeat/count fields and the first entries, but not the full 131-byte macro or its checksum, so `read` does not fetch macros. On wired X1, both a short macro and a 20-event macro with a long delay (count byte 21) were accepted with ACK `0x09` using the 500 ms wired spacing.
+- On the 2.4 GHz dongle (`1D57:FA60`), the X1 default profile (5 reports) applied with ACK in ~1.1 s; a macro profile (5 reports + `0x09` chunks at 1 s gaps) applied with ACK in ~4.1 s. Triggering the slot 5 macro from the physical button produced keyboard reports (`00 00 04 …` down, `00 00 00 …` up) on the keyboard interface. Factory HID state was restored and byte-verified through `0x04`, `0x05`, `0x06`, `0x08` and macro `0x09` readback.
 
 ## 16. Security: blocked reports
 

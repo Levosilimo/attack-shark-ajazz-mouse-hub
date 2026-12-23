@@ -171,53 +171,56 @@ struct AckState {
 
 type Ack = Arc<(Mutex<AckState>, Condvar)>;
 
-pub struct HidDevice {
-    pub info: Candidate,
-    feature: Mutex<hidapi::HidDevice>,
-    ack: Ack,
-    stop: Arc<AtomicBool>,
-    monitor: Option<JoinHandle<()>>,
-    pub timing: Timing,
+pub trait HidSink {
+    fn send_feature(&self, bytes: &[u8]) -> hidapi::HidResult<()>;
+    fn get_feature(&self, report_id: u8, len: usize) -> hidapi::HidResult<Vec<u8>>;
 }
 
-impl HidDevice {
-    /// Open the configuration interface and start the status listener.
-    pub fn open(api: &HidApi, c: &Candidate, on_msg: Callback) -> Result<Self> {
-        let feature = api.open_path(&c.feature_path)?;
-        let ack: Ack = Arc::new((Mutex::new(AckState::default()), Condvar::new()));
-        let stop = Arc::new(AtomicBool::new(false));
+impl HidSink for hidapi::HidDevice {
+    fn send_feature(&self, bytes: &[u8]) -> hidapi::HidResult<()> {
+        self.send_feature_report(bytes)
+    }
 
-        let monitor = match &c.monitor_path {
-            Some(p) => {
-                let dev = api.open_path(p)?;
-                let (ack, stop) = (ack.clone(), stop.clone());
-                Some(
-                    thread::Builder::new()
-                        .name("x6-monitor".into())
-                        .spawn(move || monitor_loop(dev, ack, stop, on_msg))
-                        .expect("spawn monitor"),
-                )
-            }
-            None => {
-                log::warn!("no status interface (usage page 0x0A); events and ACKs disabled");
-                None
-            }
-        };
+    fn get_feature(&self, report_id: u8, len: usize) -> hidapi::HidResult<Vec<u8>> {
+        let mut buf = vec![0u8; len];
+        buf[0] = report_id;
+        let n = self.get_feature_report(&mut buf)?;
+        buf.truncate(n);
+        Ok(buf)
+    }
+}
 
-        Ok(Self { info: c.clone(), feature: Mutex::new(feature), ack, stop, monitor, timing: Timing::default() })
+struct HidapiSink(Mutex<hidapi::HidDevice>);
+
+impl HidSink for HidapiSink {
+    fn send_feature(&self, bytes: &[u8]) -> hidapi::HidResult<()> {
+        self.0.lock().unwrap().send_feature(bytes)
+    }
+
+    fn get_feature(&self, report_id: u8, len: usize) -> hidapi::HidResult<Vec<u8>> {
+        self.0.lock().unwrap().get_feature(report_id, len)
+    }
+}
+
+struct HidChannel<S: HidSink> {
+    sink: S,
+    ack: Ack,
+    ack_enabled: bool,
+    link: Link,
+    timing: Timing,
+}
+
+impl<S: HidSink> HidChannel<S> {
+    fn new(sink: S, link: Link, ack: Ack, ack_enabled: bool, timing: Timing) -> Self {
+        Self { sink, ack, ack_enabled, link, timing }
     }
 
     fn write(&self, bytes: &[u8]) -> Result<()> {
-        let dev = self.feature.lock().unwrap();
-        raw_send(&dev, bytes)
+        raw_send_sink(&self.sink, bytes)
     }
 
     fn get(&self, report_id: u8, len: usize) -> Result<Vec<u8>> {
-        let mut buf = vec![0u8; len];
-        buf[0] = report_id;
-        let dev = self.feature.lock().unwrap();
-        let n = retry_stall(|| dev.get_feature_report(&mut buf))?;
-        buf.truncate(n);
+        let buf = retry_stall(|| self.sink.get_feature(report_id, len))?;
         log::debug!("GET_FEATURE {:02x?}", buf);
         Ok(buf)
     }
@@ -226,7 +229,6 @@ impl HidDevice {
         self.ack.0.lock().unwrap().last = None;
     }
 
-    /// Wait for the ACK of `report`. Returns Some(ok) or None on timeout.
     fn wait_ack(&self, report: u8, timeout: Duration) -> Option<bool> {
         let (lock, cv) = &*self.ack;
         let deadline = Instant::now() + timeout;
@@ -258,16 +260,15 @@ impl HidDevice {
         }
     }
 
-    /// Send one logical report using the strategy for the current link.
-    pub fn send(&self, pkt: &Packet) -> Result<()> {
+    fn send(&self, pkt: &Packet) -> Result<()> {
         let id = pkt.report_id();
         let t = self.timing;
-        if self.monitor.is_none() {
-            self.write_once(pkt, self.info.link == Link::Dongle)?;
+        if !self.ack_enabled {
+            self.write_once(pkt, self.link == Link::Dongle)?;
             thread::sleep(t.wired_ack_wait);
             return Ok(());
         }
-        match self.info.link {
+        match self.link {
             Link::Wired => {
                 let sent = Instant::now();
                 self.clear_ack();
@@ -276,7 +277,7 @@ impl HidDevice {
                 thread::sleep(t.wired_ack_wait.saturating_sub(sent.elapsed()));
                 match res {
                     Some(false) => Err(Error::Rejected(id)),
-                    _ => Ok(()), // the cable path never retried in the original
+                    _ => Ok(()),
                 }
             }
             _ => {
@@ -295,9 +296,7 @@ impl HidDevice {
         }
     }
 
-    /// EXPERIMENTAL read handshake: SET_FEATURE `a0 <id> <len> 00 <param>`,
-    /// wait, GET_FEATURE a0 (byte 1 == 1 -> granted), GET_FEATURE <id>.
-    pub fn read_report(&self, report_id: u8, param: u8) -> Result<Vec<u8>> {
+    fn read_report(&self, report_id: u8, param: u8) -> Result<Vec<u8>> {
         self.write(&packets::read_request(report_id, param))?;
         thread::sleep(self.timing.read_settle);
         let grant = self.get(packets::READ_REQUEST_ID, 8)?;
@@ -306,6 +305,59 @@ impl HidDevice {
         }
         let len = packets::descriptor_len(report_id).unwrap_or(64);
         self.get(report_id, len)
+    }
+}
+
+pub struct HidDevice {
+    pub info: Candidate,
+    channel: HidChannel<HidapiSink>,
+    stop: Arc<AtomicBool>,
+    monitor: Option<JoinHandle<()>>,
+}
+
+impl HidDevice {
+    pub fn open(api: &HidApi, c: &Candidate, on_msg: Callback) -> Result<Self> {
+        let feature = api.open_path(&c.feature_path)?;
+        let ack: Ack = Arc::new((Mutex::new(AckState::default()), Condvar::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let monitor = match &c.monitor_path {
+            Some(p) => {
+                let dev = api.open_path(p)?;
+                let (ack, stop) = (ack.clone(), stop.clone());
+                Some(
+                    thread::Builder::new()
+                        .name("x6-monitor".into())
+                        .spawn(move || monitor_loop(dev, ack, stop, on_msg))
+                        .expect("spawn monitor"),
+                )
+            }
+            None => {
+                log::warn!("no status interface (usage page 0x0A); events and ACKs disabled");
+                None
+            }
+        };
+        let channel = HidChannel::new(
+            HidapiSink(Mutex::new(feature)),
+            c.link,
+            ack,
+            monitor.is_some(),
+            Timing::default(),
+        );
+
+        Ok(Self { info: c.clone(), channel, stop, monitor })
+    }
+
+    pub fn timing(&self) -> Timing {
+        self.channel.timing
+    }
+
+    pub fn send(&self, pkt: &Packet) -> Result<()> {
+        self.channel.send(pkt)
+    }
+
+    pub fn read_report(&self, report_id: u8, param: u8) -> Result<Vec<u8>> {
+        self.channel.read_report(report_id, param)
     }
 
     pub fn read_profile(&self, base: &Profile) -> Result<Profile> {
@@ -358,12 +410,16 @@ fn monitor_loop(dev: hidapi::HidDevice, ack: Ack, stop: Arc<AtomicBool>, on_msg:
     }
 }
 
-fn raw_send(dev: &hidapi::HidDevice, bytes: &[u8]) -> Result<()> {
+fn raw_send_sink<S: HidSink>(sink: &S, bytes: &[u8]) -> Result<()> {
     check_writable(bytes)?;
     let bytes = packets::wire_bytes(bytes);
     log::debug!("SET_FEATURE {:02x?}", bytes);
-    retry_stall(|| dev.send_feature_report(&bytes))?;
+    retry_stall(|| sink.send_feature(&bytes))?;
     Ok(())
+}
+
+fn raw_send(dev: &hidapi::HidDevice, bytes: &[u8]) -> Result<()> {
+    raw_send_sink(dev, bytes)
 }
 
 fn open_dock(api: &HidApi) -> Result<hidapi::HidDevice> {
@@ -425,4 +481,200 @@ pub fn upload_dock_image(
         progress(i + 1, total);
     }
     Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use x6_protocol::{Macro, MacroEvent};
+
+    struct FakeState {
+        writes: Vec<(Instant, Vec<u8>)>,
+        gets: Vec<(u8, usize)>,
+        responses: VecDeque<Option<bool>>,
+        get_responses: VecDeque<Vec<u8>>,
+        stalls: u32,
+    }
+
+    struct FakeSink {
+        state: Mutex<FakeState>,
+        ack: Ack,
+    }
+
+    impl HidSink for FakeSink {
+        fn send_feature(&self, bytes: &[u8]) -> hidapi::HidResult<()> {
+            let response;
+            {
+                let mut state = self.state.lock().unwrap();
+                state.writes.push((Instant::now(), bytes.to_vec()));
+                if state.stalls > 0 {
+                    state.stalls -= 1;
+                    return Err(hidapi::HidError::IoError {
+                        error: std::io::Error::from_raw_os_error(OS_ERROR_STALL),
+                    });
+                }
+                response = state.responses.pop_front();
+            }
+            if let Some(Some(ok)) = response {
+                let (lock, cv) = &*self.ack;
+                lock.lock().unwrap().last = Some((bytes[0], ok));
+                cv.notify_all();
+            }
+            Ok(())
+        }
+
+        fn get_feature(&self, report_id: u8, len: usize) -> hidapi::HidResult<Vec<u8>> {
+            let mut state = self.state.lock().unwrap();
+            state.gets.push((report_id, len));
+            Ok(state.get_responses.pop_front().unwrap_or_else(|| vec![report_id; len]))
+        }
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    fn test_channel(link: Link, timing: Timing, responses: Vec<Option<bool>>) -> HidChannel<FakeSink> {
+        let ack: Ack = Arc::new((Mutex::new(AckState::default()), Condvar::new()));
+        let sink = FakeSink {
+            state: Mutex::new(FakeState {
+                writes: Vec::new(),
+                gets: Vec::new(),
+                responses: responses.into(),
+                get_responses: VecDeque::new(),
+                stalls: 0,
+            }),
+            ack: ack.clone(),
+        };
+        HidChannel::new(sink, link, ack, true, timing)
+    }
+
+    fn keymap_packet() -> Packet {
+        packets::key_map(&MouseModel::X1.default_profile())
+    }
+
+    #[test]
+    fn wired_send_waits_ack_window() {
+        let timing = Timing { wired_ack_wait: ms(40), ..Timing::default() };
+        let channel = test_channel(Link::Wired, timing, vec![Some(true)]);
+        let start = Instant::now();
+        channel.send(&keymap_packet()).unwrap();
+        assert!(start.elapsed() >= ms(30));
+        let state = channel.sink.state.lock().unwrap();
+        assert_eq!(state.writes.len(), 1);
+        assert_eq!(state.writes[0].1.len(), packets::descriptor_len(0x08).unwrap());
+        assert_eq!(state.writes[0].1[0], 0x08);
+    }
+
+    #[test]
+    fn wired_rejects_and_never_retries() {
+        let timing = Timing { wired_ack_wait: ms(5), ..Timing::default() };
+        let channel = test_channel(Link::Wired, timing, vec![Some(false)]);
+        assert!(matches!(channel.send(&keymap_packet()), Err(Error::Rejected(0x08))));
+        assert_eq!(channel.sink.state.lock().unwrap().writes.len(), 1);
+    }
+
+    #[test]
+    fn wireless_retry_outcomes() {
+        enum Outcome {
+            Ok,
+            Rejected(u8),
+            NoAck(u8),
+        }
+        let cases = [
+            (vec![None, Some(true)], 2, Outcome::Ok),
+            (vec![Some(false)], 1, Outcome::Rejected(0x08)),
+            (vec![None, None, None], 3, Outcome::NoAck(0x08)),
+        ];
+        for (responses, writes, outcome) in cases {
+            let timing = Timing {
+                wireless_ack_wait: ms(5),
+                wireless_attempts: 3,
+                ..Timing::default()
+            };
+            let channel = test_channel(Link::Dongle, timing, responses.clone());
+            let result = channel.send(&keymap_packet());
+            assert_eq!(channel.sink.state.lock().unwrap().writes.len(), writes);
+            match outcome {
+                Outcome::Ok => assert!(result.is_ok()),
+                Outcome::Rejected(id) => assert!(matches!(result, Err(Error::Rejected(report)) if report == id)),
+                Outcome::NoAck(id) => assert!(matches!(result, Err(Error::NoAck(report)) if report == id)),
+            }
+        }
+    }
+
+    #[test]
+    fn macro_chunk_framing_and_spacing_per_link() {
+        let macro_def = Macro {
+            name: "m".into(),
+            loops: 1,
+            repeat_mode: 0,
+            kind: 2,
+            events: vec![
+                MacroEvent { code: 4, down: true, delay_ms: 10 },
+                MacroEvent { code: 4, down: false, delay_ms: 10 },
+            ],
+        };
+        let packet = packets::macro_report(2, &macro_def);
+        let cases = [
+            (Link::Wired, Timing { wired_macro_chunk: ms(15), wired_ack_wait: ms(20), ..Timing::default() }, [0x40, 0x40, 0x40]),
+            (Link::Dongle, Timing { wireless_macro_chunk: ms(15), wireless_ack_wait: ms(20), ..Timing::default() }, [0x40, 0x40, 0x0c]),
+        ];
+        for (link, timing, length_bytes) in cases {
+            let channel = test_channel(link, timing, vec![Some(true)]);
+            channel.send(&packet).unwrap();
+            let state = channel.sink.state.lock().unwrap();
+            assert_eq!(state.writes.len(), 3);
+            for (i, (_, bytes)) in state.writes.iter().enumerate() {
+                assert_eq!(bytes.len(), 64);
+                assert_eq!(&bytes[..4], &[0x09, length_bytes[i], 0x03, i as u8]);
+            }
+            for pair in state.writes.windows(2) {
+                assert!(pair[1].0.duration_since(pair[0].0) >= ms(12));
+            }
+        }
+    }
+
+    #[test]
+    fn guard_blocks_before_sink() {
+        for id in [0x10, 0x0b, 0x99] {
+            let channel = test_channel(Link::Wired, Timing::default(), vec![Some(true)]);
+            let packet = Packet { section: Section::KeyMap, bytes: vec![id, 0, 0] };
+            assert!(matches!(channel.send(&packet), Err(Error::Forbidden(report)) if report == id));
+            assert!(channel.sink.state.lock().unwrap().writes.is_empty());
+        }
+    }
+
+    #[test]
+    fn stall_is_retried_before_sink_error() {
+        let timing = Timing { wired_ack_wait: ms(1), ..Timing::default() };
+        let channel = test_channel(Link::Wired, timing, vec![Some(true)]);
+        channel.sink.state.lock().unwrap().stalls = 1;
+        channel.send(&keymap_packet()).unwrap();
+        assert_eq!(channel.sink.state.lock().unwrap().writes.len(), 2);
+    }
+
+    #[test]
+    fn read_report_handshake() {
+        let cases = [(vec![0xa0, 1, 0, 0, 0, 0, 0, 0], true), (vec![0xa0, 0, 0, 0, 0, 0, 0, 0], false)];
+        for (grant, granted) in cases {
+            let channel = test_channel(Link::Wired, Timing { read_settle: Duration::ZERO, ..Timing::default() }, Vec::new());
+            {
+                let mut state = channel.sink.state.lock().unwrap();
+                state.get_responses.push_back(grant);
+                state.get_responses.push_back(vec![0x08; 59]);
+            }
+            let result = channel.read_report(0x08, 1);
+            let state = channel.sink.state.lock().unwrap();
+            assert_eq!(state.writes.len(), 1);
+            assert_eq!(state.writes[0].1[0], 0xa0);
+            if granted {
+                assert_eq!(state.gets, vec![(0xa0, 8), (0x08, 59)]);
+                assert_eq!(result.unwrap()[0], 0x08);
+            } else {
+                assert!(matches!(result, Err(Error::ReadDenied(0x08))));
+            }
+        }
+    }
 }

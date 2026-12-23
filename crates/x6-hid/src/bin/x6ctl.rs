@@ -33,7 +33,7 @@ fn load_profile(path: Option<&String>, model: MouseModel) -> Result<Profile, Str
 }
 
 fn printer() -> x6_hid::Callback {
-    Box::new(|m| println!("{}", serde_json::to_string(&m).unwrap()))
+    Box::new(|m| eprintln!("{}", serde_json::to_string(&m).unwrap()))
 }
 
 fn open() -> Result<Device, String> {

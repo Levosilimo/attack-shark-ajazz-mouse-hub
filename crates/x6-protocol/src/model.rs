@@ -465,7 +465,8 @@ impl MouseModel {
             color,
         };
         let top_dpi = sp.dpi_max.min(26_000);
-        let funcs: [Option<u8>; crate::BUTTON_SLOTS] = if self == MouseModel::X1 {
+        let x1 = self == MouseModel::X1;
+        let funcs: [Option<u8>; crate::BUTTON_SLOTS] = if x1 {
             [
                 Some(0x01), Some(0x02), Some(0x03), Some(0x06), Some(0x05), Some(0x04), Some(0x34),
                 None, None, None, None, None, None, None, None, None,
@@ -478,28 +479,39 @@ impl MouseModel {
                 Some(0x0C), Some(0x0B),
             ]
         };
+        let stages = if x1 {
+            [
+                stage(true, 1200, Rgb::new(255, 0, 0)),
+                stage(true, 2400, Rgb::new(0, 255, 0)),
+                stage(true, 3200, Rgb::new(0, 0, 255)),
+                stage(true, 5600, Rgb::new(255, 255, 0)),
+                stage(true, 8000, Rgb::new(0, 255, 255)),
+                stage(true, 40000, Rgb::new(255, 0, 255)),
+                stage(false, 50, Rgb::new(255, 64, 0)),
+                stage(false, 50, Rgb::new(255, 255, 255)),
+            ]
+        } else {
+            [
+                stage(true, 800, Rgb::new(255, 0, 0)),
+                stage(true, 1200, Rgb::new(0, 255, 0)),
+                stage(true, 1600, Rgb::new(0, 0, 255)),
+                stage(true, 3200, Rgb::new(255, 255, 0)),
+                stage(true, 5600, Rgb::new(0, 255, 255)),
+                stage(true, top_dpi, Rgb::new(255, 0, 255)),
+                stage(false, 50, Rgb::new(255, 64, 0)),
+                stage(false, 50, Rgb::new(255, 255, 255)),
+            ]
+        };
         Profile {
             name: "Default".into(),
-            dpi: DpiSettings {
-                stages: [
-                    stage(true, 800, Rgb::new(255, 0, 0)),
-                    stage(true, 1200, Rgb::new(0, 255, 0)),
-                    stage(true, 1600, Rgb::new(0, 0, 255)),
-                    stage(true, 3200, Rgb::new(255, 255, 0)),
-                    stage(true, 5600, Rgb::new(0, 255, 255)),
-                    stage(true, top_dpi, Rgb::new(255, 0, 255)),
-                    stage(false, 50, Rgb::new(255, 64, 0)),
-                    stage(false, 50, Rgb::new(255, 255, 255)),
-                ],
-                current: 1,
-            },
+            dpi: DpiSettings { stages, current: 1 },
             polling: PollingRate::Hz1000,
-            lighting: Lighting { mode: 5, brightness: 8, speed: 6, color: Rgb::new(0, 255, 0) },
+            lighting: Lighting { mode: if x1 { 0 } else { 5 }, brightness: 8, speed: 6, color: Rgb::new(0, 255, 0) },
             ble_light_mode: 3,
             power: PowerSettings { sleep_half_minutes: 1, deep_sleep_minutes: 10 },
             sensor: SensorSettings {
                 lift_off: 0,
-                ripple_control: false,
+                ripple_control: x1,
                 angle_snap: false,
                 motion_sync: sp.has_motion_sync,
                 debounce: 4,

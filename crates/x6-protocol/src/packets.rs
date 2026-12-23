@@ -929,20 +929,22 @@ mod tests {
     #[test]
     fn x1_dpi_matches_hardware_capture() {
         let captured = "04 38 01 01 01 3f 20 00 17 2f 3f 6f 9f 8f 00 00 00 00 00 00 00 01 00 00 02 ff 00 00 00 ff 00 00 00 ff ff ff 00 00 ff ff ff 00 ff ff 40 00 ff ff ff 02 0f bb";
-        let mut p = MouseModel::X1.default_profile();
-        for (stage, dpi) in p.dpi.stages.iter_mut().zip([1200, 2400, 3200, 5600, 8000, 40_000]).take(6) {
-            stage.dpi = dpi;
-        }
-        p.sensor.ripple_control = true;
+        let p = MouseModel::X1.default_profile();
         assert_eq!(hex(&wire_bytes(&dpi_for(&p, MouseModel::X1).bytes)), captured);
     }
 
     #[test]
     fn x1_lighting_matches_hardware_capture() {
         let captured = "05 0f 01 00 03 a8 00 ff 00 01 04 01 af";
-        let mut p = MouseModel::X1.default_profile();
-        p.lighting.mode = 0;
+        let p = MouseModel::X1.default_profile();
         assert_eq!(hex(&wire_bytes(&lighting(&p).bytes)), captured);
+    }
+
+    #[test]
+    fn x1_polling_matches_hardware_capture() {
+        let captured = "06 09 01 01 fe 00 00 00 00";
+        let p = MouseModel::X1.default_profile();
+        assert_eq!(hex(&wire_bytes(&polling(&p).bytes)), captured);
     }
 
     #[test]
@@ -967,7 +969,7 @@ mod tests {
         let pkt = dpi_for(&p, MouseModel::X1);
         assert_eq!(pkt.bytes[3], 0x11);
         assert_eq!(pkt.bytes[4], 0x11);
-        assert_eq!(pkt.bytes[6], 0b0000_1100);
+        assert_eq!(pkt.bytes[6], 0b0010_1100);
         assert_eq!(pkt.bytes[7], 0x00);
         assert_eq!(pkt.bytes[49], 0x02);
         assert_eq!(pkt.bytes[8] as u16 | ((pkt.bytes[16] as u16) << 8), 15);
