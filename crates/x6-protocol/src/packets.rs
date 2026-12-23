@@ -927,6 +927,25 @@ mod tests {
     }
 
     #[test]
+    fn x1_dpi_matches_hardware_capture() {
+        let captured = "04 38 01 01 01 3f 20 00 17 2f 3f 6f 9f 8f 00 00 00 00 00 00 00 01 00 00 02 ff 00 00 00 ff 00 00 00 ff ff ff 00 00 ff ff ff 00 ff ff 40 00 ff ff ff 02 0f bb";
+        let mut p = MouseModel::X1.default_profile();
+        for (stage, dpi) in p.dpi.stages.iter_mut().zip([1200, 2400, 3200, 5600, 8000, 40_000]).take(6) {
+            stage.dpi = dpi;
+        }
+        p.sensor.ripple_control = true;
+        assert_eq!(hex(&wire_bytes(&dpi_for(&p, MouseModel::X1).bytes)), captured);
+    }
+
+    #[test]
+    fn x1_lighting_matches_hardware_capture() {
+        let captured = "05 0f 01 00 03 a8 00 ff 00 01 04 01 af";
+        let mut p = MouseModel::X1.default_profile();
+        p.lighting.mode = 0;
+        assert_eq!(hex(&wire_bytes(&lighting(&p).bytes)), captured);
+    }
+
+    #[test]
     fn x1_dpi_split_40k_roundtrip() {
         let mut p = MouseModel::X1.default_profile();
         p.dpi.stages[0].dpi = 800;

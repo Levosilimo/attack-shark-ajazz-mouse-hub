@@ -269,9 +269,12 @@ impl HidDevice {
         }
         match self.info.link {
             Link::Wired => {
+                let sent = Instant::now();
                 self.clear_ack();
                 self.write_once(pkt, false)?;
-                match self.wait_ack(id, t.wired_ack_wait) {
+                let res = self.wait_ack(id, t.wired_ack_wait);
+                thread::sleep(t.wired_ack_wait.saturating_sub(sent.elapsed()));
+                match res {
                     Some(false) => Err(Error::Rejected(id)),
                     _ => Ok(()), // the cable path never retried in the original
                 }
