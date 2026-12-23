@@ -721,7 +721,7 @@ function viewPerformance() {
         toggle(t("angle_snap"), s.angle_snap, (v) => { s.angle_snap = v; changed(false, "snap", `angle-snap ${v ? "on" : "off"}`); }),
       ),
       h("div", { class: spec.has_lod ? "grid2" : "grid1" },
-        slider({ label: t("debounce"), min: 2, max: 25, value: s.debounce, format: (v) => `${v * 2} ms`,
+        slider({ label: t("debounce"), min: 1, max: 25, value: s.debounce, format: (v) => `${v * 2} ms`,
           onInput: (v) => { s.debounce = v; changed(false, "deb", `debounce = ${v * 2} ms`); } }),
         spec.has_lod ? segmented({ label: t("lod"), note: t("lod_note"), value: s.lift_off,
           options: [{ value: 0, label: "1 mm" }, { value: 1, label: "2 mm" }], onChange: (v) => { s.lift_off = v; changed(false, "lod", `lod = ${v + 1} mm`); } }) : null,

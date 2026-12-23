@@ -236,10 +236,14 @@ impl HidSink for hidapi::HidDevice {
     }
 
     fn get_feature(&self, report_id: u8, len: usize) -> hidapi::HidResult<Vec<u8>> {
-        let mut buf = vec![0u8; len];
+        #[cfg(windows)]
+        let cap = len.max(65);
+        #[cfg(not(windows))]
+        let cap = len;
+        let mut buf = vec![0u8; cap];
         buf[0] = report_id;
         let n = self.get_feature_report(&mut buf)?;
-        buf.truncate(n);
+        buf.truncate(n.min(len));
         Ok(buf)
     }
 }

@@ -334,7 +334,7 @@ impl Profile {
         if !(1..=60).contains(&self.power.deep_sleep_minutes) {
             return Err(ValidationError::Range("deep sleep time"));
         }
-        if !(2..=25).contains(&self.sensor.debounce) {
+        if !(1..=25).contains(&self.sensor.debounce) {
             return Err(ValidationError::Range("debounce"));
         }
         if self.sensor.lift_off > 1 {
