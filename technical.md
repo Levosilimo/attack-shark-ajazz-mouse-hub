@@ -340,13 +340,23 @@ The original button structure starts at `P+0x9a0` and has 18 entries with a stri
 | 29.. | 2-byte entries `[time, code]` | |
 | 0x81..0x82 | checksum Σ[3..0x81) (hi, lo) | |
 
-**Timing byte**. Bits 0–6 store the delay in units of 10 ms. Bit 7 indicates release when set and press when clear. The original computes `trunc(d/10 + 0.5)` and ORs it with `0x01` for press or `0x81` for release. The encoder mirrors this. Bit 0 affects timing by 10 ms.
+**Timing byte**. Bits 0–6 store the delay, bit 7 indicates release when set and press when clear; the encoder ORs `0x01` for press or `0x81` for release. The original X6 encoder computes `trunc(d/10 + 0.5)` (10 ms units):
 
 ```
 if d ≤ 1270:      [tbyte(d), code]
 if d > 1270:      q = d / 200, r = d − 200·q
                   [tbyte(r), code], then [q, 0x03]   (extra delay of q·200 ms, up to 10 such entries)
 ```
+
+The X1 firmware uses a different timing scale (measured with wired X1 and dongle triggers): a delay byte adds that many milliseconds, not tens of milliseconds, and the `[q, 0x03]` long-delay entry adds roughly `q × 100 ms`. Failure to account for this made a requested 20 ms delay execute in ~3 ms and 300 ms in ~31 ms. `macro_report_for` therefore uses `(1 ms, threshold 127, q × 100 ms)` for `MouseModel::X1` and preserves the 10 ms / 200 ms formula for the other models:
+
+```
+X1:  if d ≤ 127:   [tbyte_ms(d), code]
+     else:          q = d / 100, r = d − 100·q
+                   [tbyte_ms(r), code], then [q, 0x03]
+```
+
+On X1 hardware, `repeat_mode` 0, 1, 2 and `loops` 1 or 3 all produced the same observable behaviour: the macro repeats while the physical button is held and the current cycle is aborted on release. The stored repeat fields are still emitted in the report, but X1 firmware does not appear to use them to limit execution. A warmed 20 ms macro produced 19.8 ms down and 21.0 ms up intervals; a 300 ms delay produced ~290 ms down and up intervals between events.
 
 **Codes [OBS]**. See the name table at `0x402910` and jump table at `0x404650`. Codes include keyboard HID usages (0x04..0x65 and 0xE0..0xE7), `0x82` for Sleep, `0x88` for Kana, and the mouse buttons below.
 
@@ -671,6 +681,7 @@ GET_FEATURE  <id>        → report with the same layout as the write
 - Rust-shark reports that repeated reads or concurrent readers can lock the receiver for about one minute. The app places the operation under **Advanced**, requests confirmation, and waits 400 ms between reads.
 - Macro read (`0x09`, `param = slot + 1`) returns only the first 64 payload bytes because the `0x09` descriptor is 64 bytes. That covers the header, repeat/count fields and the first entries, but not the full 131-byte macro or its checksum, so `read` does not fetch macros. On wired X1, both a short macro and a 20-event macro with a long delay (count byte 21) were accepted with ACK `0x09` using the 500 ms wired spacing.
 - On the 2.4 GHz dongle (`1D57:FA60`), the X1 default profile (5 reports) applied with ACK in ~1.1 s; a macro profile (5 reports + `0x09` chunks at 1 s gaps) applied with ACK in ~4.1 s. Triggering the slot 5 macro from the physical button produced keyboard reports (`00 00 04 …` down, `00 00 00 …` up) on the keyboard interface. Factory HID state was restored and byte-verified through `0x04`, `0x05`, `0x06`, `0x08` and macro `0x09` readback.
+- Wired X1 (`1D57:2111`) applied the same macro profile (7 reports: `0C`, `04`, `05`, `06`, `08`, `09` × 2, all ACKed). With the corrected X1 timing: slot 4 (rear side button, 20 ms macro) produced down/up intervals of 19.8/21.0 ms and repeated while held; slot 5 (front side button, 300 ms macro) produced ~290 ms intervals, also repeating while held and aborting on release. After testing, factory state was restored over wired transport and readback matched the original `0x04`, `0x05`, `0x06`, `0x08` backups; macro slots 0, 1, 3, 4, 5 and 6 read back all `FF`.
 
 ## 16. Security: blocked reports
 

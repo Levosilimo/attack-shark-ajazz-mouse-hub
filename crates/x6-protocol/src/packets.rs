@@ -259,16 +259,30 @@ pub fn key_map(p: &Profile) -> Packet {
 /// Maximum 2-byte macro entries that fit before the checksum.
 pub const MACRO_MAX_ENTRIES: usize = 50;
 
-/// Delay byte: bits 0..6 = delay in 10 ms units, bit 7 = release. The
-/// official encoder ORs 0x01 (press) / 0x81 (release); reproduced as is.
-fn delay_byte(delay: u16, down: bool) -> u8 {
-    let d = delay.max(1) as f32;
-    let units = (d / 10.0) as f64 + 0.5;
-    (units as i32 as u8) | if down { 0x01 } else { 0x81 }
+fn macro_timing(model: MouseModel) -> (u16, u16, u16) {
+    match model {
+        MouseModel::X1 => (1, 127, 100),
+        _ => (10, 1270, 200),
+    }
+}
+
+fn delay_byte(delay: u16, down: bool, unit_ms: u16) -> u8 {
+    let d = f64::from(delay.max(1));
+    let units = if unit_ms == 1 {
+        d as i64
+    } else {
+        (d / f64::from(unit_ms) + 0.5) as i64
+    };
+    (units as u8) | if down { 0x01 } else { 0x81 }
+}
+
+pub fn macro_report(slot: u8, m: &Macro) -> Packet {
+    macro_report_for(MouseModel::X6, slot, m)
 }
 
 /// Encode the 131-byte logical macro report for `slot` (0-based).
-pub fn macro_report(slot: u8, m: &Macro) -> Packet {
+pub fn macro_report_for(model: MouseModel, slot: u8, m: &Macro) -> Packet {
+    let (unit_ms, threshold_ms, long_ms) = macro_timing(model);
     let mut b = vec![0u8; 0x83];
     b[0] = 0x09;
     b[1] = 0x83;
@@ -283,20 +297,18 @@ pub fn macro_report(slot: u8, m: &Macro) -> Packet {
     let mut extra = 0u8;
     for ev in &m.events {
         let d = ev.delay_ms;
-        if d <= 0x4F6 {
-            entries.push([delay_byte(d, ev.down), ev.code]);
+        if d <= threshold_ms {
+            entries.push([delay_byte(d, ev.down, unit_ms), ev.code]);
             continue;
         }
-        // Long delay: remainder on the event, then a (n*200 ms, 0x03) entry.
-        let q = d / 200;
-        let r = d - q * 200;
-        entries.push([delay_byte(r, ev.down), ev.code]);
+        let q = d / long_ms;
+        let r = d - q * long_ms;
+        entries.push([delay_byte(r, ev.down, unit_ms), ev.code]);
         if extra < 10 {
             extra += 1;
             entries.push([q as u8, 0x03]);
         } else {
-            // Mirrors the original, which repeats the event once more here.
-            entries.push([delay_byte(r, ev.down), ev.code]);
+            entries.push([delay_byte(r, ev.down, unit_ms), ev.code]);
         }
     }
     entries.truncate(MACRO_MAX_ENTRIES);
@@ -557,7 +569,7 @@ pub fn full_profile_for(p: &Profile, model: MouseModel, with_profile_select: boo
             v.push(lighting(p));
             v.push(polling(p));
             v.push(key_map(p));
-            v.extend(macros(p));
+            v.extend(macros_for(p, model));
             v
         }
         ProtocolFamily::RoyuanPan1080 => {
@@ -570,11 +582,15 @@ pub fn full_profile_for(p: &Profile, model: MouseModel, with_profile_select: boo
 }
 
 pub fn macros(p: &Profile) -> Vec<Packet> {
+    macros_for(p, MouseModel::X6)
+}
+
+pub fn macros_for(p: &Profile, model: MouseModel) -> Vec<Packet> {
     p.buttons
         .iter()
         .enumerate()
         .filter(|(_, b)| b.action.func_id() == crate::actions::FUNC_MACRO)
-        .filter_map(|(i, b)| b.macro_def.as_ref().map(|m| macro_report(i as u8, m)))
+        .filter_map(|(i, b)| b.macro_def.as_ref().map(|m| macro_report_for(model, i as u8, m)))
         .collect()
 }
 
@@ -598,7 +614,7 @@ pub fn diff_for(old: &Profile, new: &Profile, model: MouseModel) -> Vec<Packet> 
             if key_map(old).bytes != key_map(new).bytes {
                 v.push(key_map(new));
             }
-            for m in macros(new) {
+            for m in macros_for(new, model) {
                 let Section::Macro(slot) = m.section else { continue };
                 if old.buttons.get(slot as usize) != new.buttons.get(slot as usize) {
                     v.push(m);
@@ -919,6 +935,35 @@ mod tests {
         assert_eq!(&c[0][..4], &[0x09, 0x40, 3, 0]);
         assert_eq!(c[2][1], 0x0C);
         assert_eq!(c[0][4..], r.bytes[3..63]);
+    }
+
+    #[test]
+    fn x1_macro_timing_matches_hardware() {
+        let m = Macro {
+            name: "x1".into(),
+            loops: 1,
+            repeat_mode: 0,
+            kind: 2,
+            events: vec![
+                MacroEvent { code: 0x08, down: true, delay_ms: 300 },
+                MacroEvent { code: 0x08, down: false, delay_ms: 50 },
+            ],
+        };
+        let r = macro_report_for(MouseModel::X1, 5, &m);
+        assert_eq!(r.bytes[2], 6);
+        assert_eq!(r.bytes[28], 3);
+        assert_eq!(&r.bytes[29..33], &[0x01, 0x08, 3, 0x03]);
+        assert_eq!(&r.bytes[33..35], &[50 | 0x81, 0x08]);
+        let short = Macro {
+            events: vec![
+                MacroEvent { code: 0x04, down: true, delay_ms: 127 },
+                MacroEvent { code: 0x04, down: false, delay_ms: 20 },
+            ],
+            ..m
+        };
+        let s = macro_report_for(MouseModel::X1, 0, &short);
+        assert_eq!(s.bytes[28], 2);
+        assert_eq!(&s.bytes[29..33], &[127 | 0x01, 0x04, 20 | 0x81, 0x04]);
     }
 
     #[test]
