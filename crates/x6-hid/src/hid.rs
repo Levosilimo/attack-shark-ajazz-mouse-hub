@@ -18,8 +18,9 @@ use hidapi::{DeviceInfo, HidApi};
 use serde::Serialize;
 use x6_protocol::packets::{self, Packet, Section};
 use x6_protocol::{
-    DeviceEvent, MouseModel, Profile, PID_DONGLE, PID_ROYUAN_DOCK_SCREEN, USAGE_PAGE_FEATURE, USAGE_PAGE_MONITOR,
-    USAGE_PAGE_ROYUAN, USAGE_ROYUAN, VENDOR_ID, VENDOR_ID_COMPX_A, VENDOR_ID_COMPX_B, VENDOR_ID_ROYUAN,
+    DeviceEvent, Macro, MouseModel, Profile, PID_DONGLE, PID_ROYUAN_DOCK_SCREEN, USAGE_PAGE_FEATURE,
+    USAGE_PAGE_MONITOR, USAGE_PAGE_ROYUAN, USAGE_ROYUAN, VENDOR_ID, VENDOR_ID_COMPX_A, VENDOR_ID_COMPX_B,
+    VENDOR_ID_ROYUAN,
 };
 
 use crate::{check_writable, Callback, Error, Link, MonitorMsg, Result};
@@ -303,7 +304,7 @@ impl<S: HidSink> HidChannel<S> {
         if grant.get(1) != Some(&1) {
             return Err(Error::ReadDenied(report_id));
         }
-        let len = packets::descriptor_len(report_id).unwrap_or(64);
+        let len = packets::read_len(report_id);
         self.get(report_id, len)
     }
 }
@@ -374,6 +375,21 @@ impl HidDevice {
         packets::decode_polling(&self.read_report(0x06, 1)?, &mut p)?;
         thread::sleep(gap);
         packets::decode_key_map(&self.read_report(0x08, 1)?, &mut p)?;
+        let macro_slots: Vec<(usize, u8)> = p
+            .buttons
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.action.func_id() == x6_protocol::actions::FUNC_MACRO)
+            .map(|(i, _)| (i, i as u8 + 1))
+            .collect();
+        for (slot, param) in macro_slots {
+            thread::sleep(gap);
+            let bytes = self.read_report(0x09, param)?;
+            let name = p.buttons[slot].macro_def.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+            let mut m = Macro { name, ..Macro::default() };
+            packets::decode_macro_for(&bytes, &mut m, model)?;
+            p.buttons[slot].macro_def = Some(m);
+        }
         Ok(p)
     }
 }
@@ -653,6 +669,21 @@ mod tests {
         channel.sink.state.lock().unwrap().stalls = 1;
         channel.send(&keymap_packet()).unwrap();
         assert_eq!(channel.sink.state.lock().unwrap().writes.len(), 2);
+    }
+
+    #[test]
+    fn read_report_reads_full_macro() {
+        let channel = test_channel(Link::Wired, Timing { read_settle: Duration::ZERO, ..Timing::default() }, Vec::new());
+        let macro_bytes = packets::macro_report(5, &Macro::default()).bytes;
+        {
+            let mut state = channel.sink.state.lock().unwrap();
+            state.get_responses.push_back(vec![0xA0, 1, 0, 0, 0, 0, 0, 0]);
+            state.get_responses.push_back(macro_bytes.clone());
+        }
+        let result = channel.read_report(0x09, 6).unwrap();
+        let state = channel.sink.state.lock().unwrap();
+        assert_eq!(state.gets, vec![(0xA0, 8), (0x09, 131)]);
+        assert_eq!(result, macro_bytes);
     }
 
     #[test]

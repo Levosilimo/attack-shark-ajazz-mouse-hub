@@ -19,7 +19,7 @@ use serde::Serialize;
 
 use crate::actions::ButtonAction;
 use crate::model::{paw3311_decode_stage, paw3311_encode_stage, DpiEncoding, MouseModel, ProtocolFamily};
-use crate::profile::{Macro, PollingRate, Profile, Rgb};
+use crate::profile::{Macro, MacroEvent, PollingRate, Profile, Rgb};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "slot", rename_all = "snake_case")]
@@ -91,6 +91,17 @@ pub const fn descriptor_len(report_id: u8) -> Option<usize> {
         0xA0 => 8,
         _ => return None,
     })
+}
+
+pub const fn read_len(report_id: u8) -> usize {
+    if report_id == 0x09 {
+        131
+    } else {
+        match descriptor_len(report_id) {
+            Some(n) => n,
+            None => 64,
+        }
+    }
 }
 
 pub fn wire_bytes(bytes: &[u8]) -> Vec<u8> {
@@ -762,6 +773,47 @@ pub fn decode_polling(b: &[u8], p: &mut Profile) -> Result<(), DecodeError> {
     Ok(())
 }
 
+pub fn decode_macro_for(b: &[u8], m: &mut Macro, model: MouseModel) -> Result<(), DecodeError> {
+    if b.len() < 0x83 || b[0] != 0x09 || b[1] != 0x83 {
+        return Err(DecodeError::Shape(0x09));
+    }
+    let sum = sum16(&b[3..0x81]);
+    let stored_be = (u16::from(b[0x81]) << 8) | u16::from(b[0x82]);
+    let stored_le = (u16::from(b[0x82]) << 8) | u16::from(b[0x81]);
+    if sum != stored_be && sum != stored_le {
+        return Err(DecodeError::Checksum(0x09));
+    }
+    let (unit_ms, _threshold, long_ms) = macro_timing(model);
+    m.kind = b[3];
+    m.repeat_mode = b[4];
+    m.loops = b[7].max(1);
+    let mut events: Vec<MacroEvent> = Vec::new();
+    let total = usize::from(b[28]).min(MACRO_MAX_ENTRIES);
+    for i in 0..total {
+        let delay = b[29 + 2 * i];
+        let code = b[30 + 2 * i];
+        if code == 0x03 {
+            if let Some(last) = events.last_mut() {
+                let extra = u16::from(delay).saturating_mul(long_ms);
+                last.delay_ms = last.delay_ms.saturating_add(extra);
+            }
+            continue;
+        }
+        let delay_ms = if unit_ms == 1 {
+            u16::from(delay & 0x7E)
+        } else {
+            u16::from(delay & 0x7F).saturating_mul(unit_ms)
+        };
+        events.push(MacroEvent { code, down: delay & 0x80 == 0, delay_ms });
+    }
+    m.events = events;
+    Ok(())
+}
+
+pub fn decode_macro(b: &[u8], m: &mut Macro) -> Result<(), DecodeError> {
+    decode_macro_for(b, m, MouseModel::X6)
+}
+
 pub fn decode_key_map(b: &[u8], p: &mut Profile) -> Result<(), DecodeError> {
     if b.len() < 59 || b[0] != 0x08 {
         return Err(DecodeError::Shape(0x08));
@@ -964,6 +1016,48 @@ mod tests {
         let s = macro_report_for(MouseModel::X1, 0, &short);
         assert_eq!(s.bytes[28], 2);
         assert_eq!(&s.bytes[29..33], &[127 | 0x01, 0x04, 20 | 0x81, 0x04]);
+    }
+
+    #[test]
+    fn macro_decode_round_trip() {
+        let m = Macro {
+            name: "t".into(),
+            loops: 1,
+            repeat_mode: 0,
+            kind: 2,
+            events: vec![
+                MacroEvent { code: 0x04, down: true, delay_ms: 50 },
+                MacroEvent { code: 0x04, down: false, delay_ms: 1350 },
+            ],
+        };
+        let r = macro_report_for(MouseModel::X6, 2, &m);
+        let mut q = Macro::default();
+        decode_macro_for(&r.bytes, &mut q, MouseModel::X6).unwrap();
+        assert_eq!(q.events, m.events);
+        let x1 = Macro {
+            events: vec![
+                MacroEvent { code: 0x08, down: true, delay_ms: 300 },
+                MacroEvent { code: 0x08, down: false, delay_ms: 20 },
+                MacroEvent { code: 0x04, down: true, delay_ms: 50 },
+            ],
+            ..m
+        };
+        let r = macro_report_for(MouseModel::X1, 5, &x1);
+        let mut q = Macro::default();
+        decode_macro_for(&r.bytes, &mut q, MouseModel::X1).unwrap();
+        assert_eq!(q.events, x1.events);
+        let mut swapped = r.bytes.clone();
+        swapped.swap(0x81, 0x82);
+        let mut q = Macro::default();
+        decode_macro_for(&swapped, &mut q, MouseModel::X1).unwrap();
+        assert_eq!(q.events, x1.events);
+    }
+
+    #[test]
+    fn macro_read_length_is_logical() {
+        assert_eq!(read_len(0x09), 131);
+        assert_eq!(read_len(0x08), 59);
+        assert_eq!(read_len(0xA0), 8);
     }
 
     #[test]

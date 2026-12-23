@@ -499,6 +499,7 @@ function macroEditor(m: Macro) {
     segmented({ label: t("repeat_mode"), value: m.repeat_mode,
       options: [0, 1, 2].map((v) => ({ value: v, label: t(`rm_${v}`) })),
       onChange: (v) => { m.repeat_mode = v; changed(true); } }),
+    ...(activeSpec().id === "x1" ? [h("p", { class: "note" }, t("macro_x1_note"))] : []),
     h("div", { class: "row wrap" },
       recBtn,
       mouseSel,

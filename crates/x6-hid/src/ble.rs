@@ -5,7 +5,7 @@
 //! characteristic with 16-bit UUID 0xFEE3 and write the whole logical report
 //! (e.g. 56 bytes for 0x04, 131 for a macro) inside a reliable-write
 //! transaction. Status notifications come from 0xFEE4 as
-//! `<device_id> <event> <p1> <p2>` (no report id, no ACKs).
+//! `<device_id> <event> <p1> <p2>` (no report id; X1 also sends ACKs here).
 //!
 //! Only peripherals the OS already has *connected* are considered, so this
 //! never connects to foreign devices. Pair/connect the mouse in the system
@@ -101,7 +101,7 @@ impl BleDevice {
         self.rt.block_on(self.peripheral.is_connected()).unwrap_or(false)
     }
 
-    /// Write the full logical report. The mouse does not ACK over BLE.
+    /// Write the full logical report. Status ACKs arrive on 0xFEE4; send does not wait.
     pub fn send(&self, pkt: &Packet) -> Result<()> {
         check_writable(&pkt.bytes)?;
         log::debug!("BLE write {:02x?}", pkt.bytes);
@@ -110,5 +110,20 @@ impl BleDevice {
             .map_err(ble_err)?;
         std::thread::sleep(Duration::from_millis(300));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{check_writable, Error};
+
+    #[test]
+    fn ble_write_guard_matches_shared_allowlist() {
+        for id in [0x04, 0x05, 0x08, 0x09, 0x0C] {
+            assert!(check_writable(&[id, 0, 0]).is_ok());
+        }
+        for id in [0x10, 0x0B, 0x13] {
+            assert!(matches!(check_writable(&[id]), Err(Error::Forbidden(x)) if x == id));
+        }
     }
 }
