@@ -360,12 +360,23 @@ mod win {
         let device = RAWINPUTDEVICE {
             usUsagePage: 0x01,
             usUsage: 0x02,
-            dwFlags: RIDEV_INPUTSINK,
+            dwFlags: RIDEV_INPUTSINK | 0x8000,
             hwndTarget: hwnd,
         };
-        let registered_raw = unsafe {
+        let mut registered_raw = unsafe {
             RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32)
         };
+        if registered_raw == 0 {
+            let fallback = RAWINPUTDEVICE {
+                usUsagePage: 0x01,
+                usUsage: 0x02,
+                dwFlags: RIDEV_INPUTSINK,
+                hwndTarget: hwnd,
+            };
+            registered_raw = unsafe {
+                RegisterRawInputDevices(&fallback, 1, size_of::<RAWINPUTDEVICE>() as u32)
+            };
+        }
         if registered_raw == 0 {
             let err = std::io::Error::last_os_error();
             unsafe {
