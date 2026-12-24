@@ -77,6 +77,31 @@ export interface Status {
   error: string | null;
 }
 
+export interface IntervalStats {
+  min: number;
+  median: number;
+  p95: number;
+  p99: number;
+  max: number;
+  mean: number;
+  stdev: number;
+}
+
+export interface ReportTiming {
+  supported: boolean;
+  duration_ms: number;
+  reports: number;
+  average_hz: number;
+  interval_us: IntervalStats;
+  gaps_gt_2ms: number;
+  gaps_gt_5ms: number;
+  histogram: number[];
+  device_name: string | null;
+  warning: string | null;
+}
+
+export interface ReportTimingProgress { reports: number; elapsed_ms: number }
+
 export interface ActionInfo { id: number; key: string; category: string; confirmed: boolean }
 export interface KeyInfo { usage: number; name: string }
 export interface Catalog {

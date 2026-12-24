@@ -31,6 +31,7 @@ Addresses such as `0x41xxxx` refer to the original executable after reversing th
 15. [Reading configuration (experimental)](#15-reading-configuration-experimental)
 16. [Security: blocked reports](#16-security-blocked-reports)
 17. [Open-source references](#17-open-source-references)
+18. [Report delivery timing test](#18-report-delivery-timing-test)
 
 ---
 
@@ -234,7 +235,7 @@ Example (factory profile):
 - Deep sleep spans 1 to 60 minutes. Its high nibble is stored in byte 4 and its low nibble in byte 5.
 - Speed: slider 4–8 in the original, so the values 5..1 travel.
 - Tags: "Sleep Time: X Min" shows `P+0x930 × 0.5` (`sub_4101f0`); "Deep Sleep Time: N Min" displays `P+0x92c` (`sub_410070`).
-- Debounce: the byte is written directly from the slider. The original app exposes 2–25 and labels `valor × 2` ms (2 ms steps). Wired X1 hardware accepted bytes 0–4 with ACK and exact readback; OpenMouse HUB exposes 0–25: `0 = 0 ms (no debounce)` and `1–25 = 2–50 ms` by the original label. The byte-to-millisecond timing has not been independently measured; there is no 1 ms step in this encoding. A byte `1` (2 ms) click test produced clean press/release pairs with no duplicates.
+- Debounce: the byte is written directly from the slider. The original app exposes 2–25 and labels `valor × 2` ms (2 ms steps). Wired X1 hardware accepted bytes 0–4 with ACK and exact readback; OpenMouse HUB exposes 0–25: `0 = 0 ms (no debounce)` and `1–25 = 2–50 ms` by the original label. The byte-to-millisecond timing has not been independently measured; there is no 1 ms step in this encoding. A byte `1` (2 ms) click test produced clean press/release pairs with no duplicates; user testing of byte `0` (0 ms / no debounce) also worked well with no observed chatter.
 
 Modes (index → name in `lan/EN.xml`):
 
@@ -515,6 +516,8 @@ x6-control/
 │       └── bin/x6ctl.rs       CLI: list | ble | packets | default-profile | catalog | apply | reset | read | monitor
 ├── src-tauri/                 Tauri v2 application
 │   ├── src/lib.rs             state, hotplug thread, commands, and events
+│   ├── src/report_timing.rs   pure delivery-timing aggregation and tests
+│   ├── src/raw_input_windows.rs Windows Raw Input capture for the timing test
 │   ├── src/store.rs           JSON profiles (app_config_dir/profiles.json)
 │   └── tauri.conf.json        Linux (deb/rpm/appimage) and Windows (nsis/msi) bundles
 ├── ui/                        Vite and TypeScript frontend
@@ -548,8 +551,9 @@ Commands (`invoke`):
 | `read_from_device` | - | `Profile` (experimental, §15) |
 | `fix_permissions` | - | - (Linux: install udev rule with `pkexec`) |
 | `preview_packets` | `profile` | `[(section, hex)]` |
+| `measure_report_timing` | `duration_ms` (1000–30000; UI uses 10000) | `ReportTiming` (Windows only; sets device busy while running) |
 
-Events received with `listen` include `device-status` (`Status`), `device-event` (`MonitorMsg`), and `apply-progress` (`{done, total}`).
+Events received with `listen` include `device-status` (`Status`), `device-event` (`MonitorMsg`), `apply-progress` (`{done, total}`), and `report-timing-progress` (`{reports, elapsed_ms}`).
 
 ### 9.2 Profile JSON Model
 
@@ -713,5 +717,12 @@ Discrepancies resolved with evidence from the official binary:
 - **DPI** uses linear encoding, `dpi/50 − 1`, as observed at `0x4143a0` and in USB captures.
 - **Byte 3/6 of 0x04**: angle snap (original); LOD only at high nibble.
 - **Lighting speed** uses `9 − speed` [OBS].
-- **Debounce**: Slider value 2–25, labeled ×2 ms [OBS].
+- **Debounce**: Slider value 2–25 in the original, labeled ×2 ms [OBS]. OpenMouse HUB exposes 0–25; 0 was read back exactly on wired X1 and works well in user click testing.
 - **0x08 checksum** uses the big-endian 16-bit value at 0x39–0x3A [OBS]. ATKsoft writes only the low byte.
+
+## 18. Report delivery timing test
+
+- Windows-only Raw Input capture in `src-tauri/src/raw_input_windows.rs`: creates a hidden top-level window, registers mouse usage page `0x01` / usage `0x02` with `RIDEV_INPUTSINK`, timestamps each `WM_INPUT` with `QueryPerformanceCounter` immediately after `GetRawInputData`, stops after the requested duration with a 25 ms `WM_TIMER`, and emits progress every 100 ms. It requires no admin rights, driver, ETW session, or system tweak, and runs while the app marks itself busy (Apply/reset disabled).
+- `src-tauri/src/report_timing.rs` aggregates intervals in microseconds: `reports`, `average_hz` (from mean interval), min/median/p95/p99/max/mean/stdev, gaps >2 ms and >5 ms, and a 61-bin histogram (50 µs bars covering <3 ms, last bin ≥3 ms). It warns when 0 or fewer than 20 reports arrive. Best-effort device name uses `GetRawInputDeviceInfoW`.
+- UI: Sensor view card "Report delivery timing" with a 10 s run, live progress, stats grid, histogram bars, and explicit text that this measures host delivery timing, not click-to-photon or sensor latency. The button is disabled off Windows.
+- Verification: Rust unit tests cover empty capture, steady 1000 Hz intervals, gap counting/histogram overflow, interpolated percentiles, jitter stdev, bucket boundaries, invalid intervals and battery logic (9/9 pass on Windows). Smoke test of the built probe: 1.2 s idle -> 0 reports + warning; OS-injected motion over 2 s -> 99 reports, 61.6 Hz average, clean exit (the initial double-free in cleanup was fixed by using `Box::into_raw`). Live X1 hardware movement result is pending user interaction; the test is read-only.

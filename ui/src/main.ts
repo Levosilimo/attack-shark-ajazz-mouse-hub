@@ -10,7 +10,7 @@ import { mountStarBorder } from "./fx/starBorder";
 import { createBranchedMenu, type BranchedMenu } from "./fx/branchedMenu";
 import { mountGhostFibers } from "./fx/ghostFibers.js";
 import { mountLetterGlitch } from "./fx/letterGlitch.js";
-import type { ButtonAction, ButtonBinding, Catalog, Macro, ModelSpec, MouseModel, PollingRate, Profile, Status, StoreData } from "./types";
+import type { ButtonAction, ButtonBinding, Catalog, Macro, ModelSpec, MouseModel, PollingRate, Profile, ReportTiming, ReportTimingProgress, Status, StoreData } from "./types";
 
 const VIEWS = ["buttons", "lighting", "dock", "performance", "power", "profiles", "advanced"] as const;
 type View = (typeof VIEWS)[number];
@@ -35,6 +35,10 @@ const S = {
   dockSlot: 0,
   dockRgba: null as number[] | null,
   dockPreview: null as string | null,
+  reportTimingRunning: false,
+  timingProgress: { reports: 0, elapsed_ms: 0 },
+  timingResult: null as ReportTiming | null,
+  timingError: null as string | null,
 };
 
 const STATIC_MODES = [1, 9];
@@ -204,13 +208,15 @@ function renderFab() {
   const busy = S.status.busy;
   const p = S.progress;
   const pct = busy && p ? Math.round((p.done / p.total) * 100) : 0;
-  const state = busy ? `${t("applying")}... ${pct}%` : S.dirty ? t("unsaved") : t("up_to_date");
+  const state = busy
+    ? (S.reportTimingRunning ? `${t("timing_running")}...` : `${t("applying")}... ${pct}%`)
+    : S.dirty ? t("unsaved") : t("up_to_date");
   fab.className = `footer ${S.dirty ? "dirty" : ""} ${busy ? "busy" : ""}`;
   footLeft.replaceChildren(
     h("span", { class: "term-glyph" }, ">_"),
     h("i", { class: `mark ${busy || S.dirty ? "warn" : "ok"}` }),
     h("span", { class: "fab-state" }, state),
-    ...(busy ? [h("span", { class: "progress" }, h("i", { style: `width:${pct}%` }))] : []),
+    ...(busy && !S.reportTimingRunning ? [h("span", { class: "progress" }, h("i", { style: `width:${pct}%` }))] : []),
   );
   resetBtn.disabled = applyBtn.disabled = !S.status.connected || busy;
   resetBtn.replaceChildren(icon("reset"), t("reset_device"));
@@ -709,7 +715,7 @@ function viewPerformance() {
   const rates: PollingRate[] = spec.max_polling_hz >= 8000
     ? ["hz125", "hz250", "hz500", "hz1000", "hz2000", "hz4000", "hz8000"]
     : ["hz125", "hz250", "hz500", "hz1000"];
-  return panel(t("tab_performance"), spec.sensor,
+  const main = panel(t("tab_performance"), spec.sensor,
       segmented<PollingRate>({ label: t("polling"),
         value: S.profile.polling,
         options: rates.map((p) => ({ value: p, label: t(p), sub: t(`${p}_d`) })),
@@ -728,6 +734,85 @@ function viewPerformance() {
       ),
       h("p", { class: "note" }, t("debounce_note")),
   );
+  return h("div", { class: "stack" }, main, reportTimingPanel());
+}
+
+function timingUsLabel(value: number) {
+  if (value >= 1000) return `${(value / 1000).toFixed(2)} ms`;
+  return `${Math.round(value)} µs`;
+}
+
+function reportTimingResultBlock(result: ReportTiming) {
+  const s = result.interval_us;
+  const max = Math.max(1, ...result.histogram);
+  const cell = (label: string, value: string) =>
+    h("div", { class: "timing-cell" }, h("span", { class: "timing-label" }, label), h("strong", {}, value));
+  const bars = result.histogram.map((v, i) => {
+    const label = i === result.histogram.length - 1 ? "≥ 3 ms" : `${i * 50}–${(i + 1) * 50} µs`;
+    return h("i", { class: v ? "on" : "", style: v ? `height:${Math.max(2, (v / max) * 100)}%` : "height:0", title: `${label}: ${v}` });
+  });
+  return h("div", { class: "timing-result" },
+    result.warning ? h("p", { class: "note warn" }, t("timing_few")) : null,
+    h("div", { class: "timing-grid" },
+      cell(t("timing_duration"), `${(result.duration_ms / 1000).toFixed(0)} s`),
+      cell(t("timing_reports"), String(result.reports)),
+      cell(t("timing_hz"), `${result.average_hz.toFixed(1)} Hz`),
+      cell(t("timing_gaps2"), String(result.gaps_gt_2ms)),
+      cell(t("timing_gaps5"), String(result.gaps_gt_5ms)),
+      cell(t("timing_min"), timingUsLabel(s.min)),
+      cell(t("timing_median"), timingUsLabel(s.median)),
+      cell(t("timing_p95"), timingUsLabel(s.p95)),
+      cell(t("timing_p99"), timingUsLabel(s.p99)),
+      cell(t("timing_max"), timingUsLabel(s.max)),
+      cell(t("timing_mean"), timingUsLabel(s.mean)),
+      cell(t("timing_stdev"), timingUsLabel(s.stdev)),
+    ),
+    h("div", { class: "hist" }, ...bars),
+    h("p", { class: "note" }, t("timing_hist")),
+    result.device_name ? h("p", { class: "note" }, `${t("timing_device")}: ${result.device_name}`) : null,
+  );
+}
+
+function reportTimingPanel() {
+  const supported = S.catalog.platform === "windows";
+  const running = S.reportTimingRunning;
+  const p = S.timingProgress;
+  const statusText = running
+    ? `${t("timing_running")} · ${p.reports} ${t("timing_progress")} · ${(p.elapsed_ms / 1000).toFixed(1)} s`
+    : S.timingError ? `${t("timing_error")}: ${S.timingError}` : "";
+  const button = h("button", {
+    type: "button", class: "primary", disabled: !supported || running || S.status.busy,
+    onclick: () => runReportTiming(),
+  }, icon("performance"), running ? t("timing_running") : t("timing_run"));
+  const body: (Node | null | false)[] = [
+    h("p", { class: "note" }, t("timing_note")),
+    supported ? null : h("p", { class: "note warn" }, t("timing_windows_only")),
+    h("p", { class: "note" }, t("timing_keep_moving")),
+    h("div", { class: "row wrap" }, button),
+    h("p", { id: "timing-status", class: `note ${S.timingError && !running ? "warn" : ""}` }, statusText),
+  ];
+  if (S.timingResult) body.push(reportTimingResultBlock(S.timingResult));
+  return panel(t("timing_title"), t("timing_hint"), ...body);
+}
+
+async function runReportTiming() {
+  if (S.reportTimingRunning || S.status.busy) return;
+  S.reportTimingRunning = true;
+  S.timingError = null;
+  S.timingResult = null;
+  S.timingProgress = { reports: 0, elapsed_ms: 0 };
+  renderFab();
+  renderPanel();
+  try {
+    S.timingResult = await api.measureReportTiming(10000);
+  } catch (e) {
+    S.timingError = String(e);
+    toast(S.timingError, "err");
+  } finally {
+    S.reportTimingRunning = false;
+    renderFab();
+    renderPanel();
+  }
 }
 
 function viewPower() {
@@ -864,6 +949,13 @@ async function boot() {
     if (permChanged || modelChanged) renderPanel();
   });
   await on<{ done: number; total: number }>("apply-progress", (p) => { S.progress = p; renderFab(); });
+  await on<ReportTimingProgress>("report-timing-progress", (p) => {
+    S.timingProgress = p;
+    const el = document.getElementById("timing-status");
+    if (el && S.reportTimingRunning) {
+      el.textContent = `${t("timing_running")} · ${p.reports} ${t("timing_progress")} · ${(p.elapsed_ms / 1000).toFixed(1)} s`;
+    }
+  });
   window.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); if (S.status.connected) apply(false); }
   });

@@ -79,6 +79,28 @@ export const mock = {
         emit("device-status", status);
         return r(null);
       case "preview_packets": return r([["(mock)", "run inside Tauri to see real bytes"]]);
+      case "measure_report_timing": {
+        const duration = Math.min(30000, Math.max(1000, Number(a.durationMs) || 10000));
+        const steps = 20;
+        for (let i = 1; i <= steps; i++) {
+          await new Promise((res) => setTimeout(res, 25));
+          emit("report-timing-progress", { reports: Math.round(((duration / 1000) * i / steps)), elapsed_ms: Math.round((duration * i) / steps) });
+        }
+        const histogram = Array(61).fill(0);
+        histogram[20] = Math.round(duration / 1000) - 1;
+        return r({
+          supported: true,
+          duration_ms: duration,
+          reports: Math.round(duration / 1000),
+          average_hz: 1000,
+          interval_us: { min: 997, median: 1000, p95: 1004, p99: 1008, max: 1012, mean: 1000, stdev: 1.9 },
+          gaps_gt_2ms: 0,
+          gaps_gt_5ms: 0,
+          histogram,
+          device_name: "mock mouse",
+          warning: null,
+        });
+      }
     }
     throw `mock: unknown command ${cmd}`;
   },

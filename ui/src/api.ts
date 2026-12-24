@@ -1,4 +1,4 @@
-import type { Catalog, MouseModel, Profile, Status, StoreData } from "./types";
+import type { Catalog, MouseModel, Profile, ReportTiming, Status, StoreData } from "./types";
 import { mock } from "./mock";
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -43,4 +43,5 @@ export const api = {
   uploadDockImage: (slot: number, rgba: number[]) => call<number>("upload_dock_image", { slot, rgba }),
   fixPermissions: () => call<void>("fix_permissions"),
   preview: (profile: Profile) => call<[string, string][]>("preview_packets", { profile }),
+  measureReportTiming: (durationMs: number) => call<ReportTiming>("measure_report_timing", { durationMs }),
 };

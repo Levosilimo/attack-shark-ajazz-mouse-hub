@@ -319,3 +319,11 @@ input.dpi-num[type="number"] { appearance: textfield; width: 66px; padding: 4px 
 .dock-preview-box img { display: block; image-rendering: pixelated; }
 .dock-img-controls { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 12px; }
 .dock-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.timing-result { display: flex; flex-direction: column; gap: 12px; }
+.timing-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.timing-cell { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; background: var(--sunk); border: 1px solid var(--edge); min-width: 0; }
+.timing-label { color: var(--muted); font-size: 11px; }
+.timing-cell strong { font: 600 13px ui-monospace, monospace; color: var(--bright); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hist { display: flex; align-items: flex-end; gap: 1px; height: 90px; padding: 4px; background: var(--sunk); border: 1px solid var(--edge); }
+.hist i { flex: 1; min-width: 0; background: var(--edge-2); }
+.hist i.on { background: var(--accent); }

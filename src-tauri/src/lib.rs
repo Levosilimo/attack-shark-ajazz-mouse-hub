@@ -1,3 +1,5 @@
+mod raw_input_windows;
+mod report_timing;
 mod store;
 
 use std::sync::{Arc, Mutex};
@@ -468,6 +470,31 @@ async fn upload_dock_image(app: AppHandle, slot: u8, rgba: Vec<u8>) -> Result<us
     res
 }
 
+#[derive(Clone, Serialize)]
+struct ReportTimingProgress {
+    reports: u64,
+    elapsed_ms: u64,
+}
+
+#[tauri::command]
+async fn measure_report_timing(
+    app: AppHandle,
+    duration_ms: u32,
+) -> Result<report_timing::ReportTiming, String> {
+    let state = app.state::<AppState>();
+    let duration_ms = duration_ms.clamp(1_000, 30_000);
+    let app2 = app.clone();
+    set_busy(&app, &state, true);
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        raw_input_windows::capture_report_timing(duration_ms, move |reports, elapsed_ms| {
+            let _ = app2.emit("report-timing-progress", ReportTimingProgress { reports, elapsed_ms });
+        })
+    })
+    .await;
+    set_busy(&app, &state, false);
+    joined.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn preview_packets(state: State<'_, AppState>, profile: Profile) -> Vec<(String, String)> {
     let model = state.inner.lock().unwrap().status.model;
@@ -505,6 +532,7 @@ pub fn run() {
             sync_dock_clock,
             upload_dock_image,
             fix_permissions,
+            measure_report_timing,
             preview_packets
         ])
         .run(tauri::generate_context!())
