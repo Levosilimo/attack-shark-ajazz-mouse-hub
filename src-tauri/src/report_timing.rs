@@ -9,6 +9,7 @@ pub struct IntervalStats {
     pub median: f64,
     pub p95: f64,
     pub p99: f64,
+    pub p99_9: f64,
     pub max: f64,
     pub mean: f64,
     pub stdev: f64,
@@ -21,6 +22,7 @@ impl Default for IntervalStats {
             median: 0.0,
             p95: 0.0,
             p99: 0.0,
+            p99_9: 0.0,
             max: 0.0,
             mean: 0.0,
             stdev: 0.0,
@@ -35,12 +37,18 @@ pub struct ReportTiming {
     pub reports: u64,
     pub average_hz: f64,
     pub interval_us: IntervalStats,
+    pub gaps_gt_1ms: u64,
     pub gaps_gt_2ms: u64,
     pub gaps_gt_5ms: u64,
+    pub gaps_gt_8ms: u64,
+    pub gaps_gt_10ms: u64,
+    pub gaps_gt_16ms: u64,
+    pub foreground_ratio: f64,
     pub histogram: Vec<u32>,
     pub device_name: Option<String>,
     pub warning: Option<String>,
     pub log_path: Option<String>,
+    pub detail_path: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -66,11 +74,25 @@ impl Accumulator {
         }
     }
 
+    #[cfg(test)]
     pub fn finish(self, reports: u64, duration_ms: u64) -> ReportTiming {
+        self.finish_with_intervals(reports, duration_ms, 1.0).0
+    }
+
+    pub fn finish_with_intervals(
+        self,
+        reports: u64,
+        duration_ms: u64,
+        foreground_ratio: f64,
+    ) -> (ReportTiming, Vec<f64>) {
         let stats = stats(&self.intervals_us);
         let average_hz = if stats.mean > 0.0 { 1_000_000.0 / stats.mean } else { 0.0 };
-        let gaps_gt_2ms = self.intervals_us.iter().filter(|&&v| v > 2_000.0).count() as u64;
-        let gaps_gt_5ms = self.intervals_us.iter().filter(|&&v| v > 5_000.0).count() as u64;
+        let gaps_gt_1ms = count_above(&self.intervals_us, 1_000.0);
+        let gaps_gt_2ms = count_above(&self.intervals_us, 2_000.0);
+        let gaps_gt_5ms = count_above(&self.intervals_us, 5_000.0);
+        let gaps_gt_8ms = count_above(&self.intervals_us, 8_000.0);
+        let gaps_gt_10ms = count_above(&self.intervals_us, 10_000.0);
+        let gaps_gt_16ms = count_above(&self.intervals_us, 16_000.0);
         let mut histogram = vec![0u32; HISTOGRAM_BUCKETS];
         for &interval in &self.intervals_us {
             let bucket = histogram_bucket(interval);
@@ -83,20 +105,32 @@ impl Accumulator {
         } else {
             None
         };
-        ReportTiming {
+        let intervals = self.intervals_us;
+        let timing = ReportTiming {
             supported: true,
             duration_ms,
             reports,
             average_hz,
             interval_us: stats,
+            gaps_gt_1ms,
             gaps_gt_2ms,
             gaps_gt_5ms,
+            gaps_gt_8ms,
+            gaps_gt_10ms,
+            gaps_gt_16ms,
+            foreground_ratio: foreground_ratio.clamp(0.0, 1.0),
             histogram,
             device_name: self.device_name,
             warning,
             log_path: None,
-        }
+            detail_path: None,
+        };
+        (timing, intervals)
     }
+}
+
+fn count_above(intervals: &[f64], threshold_us: f64) -> u64 {
+    intervals.iter().filter(|&&v| v > threshold_us).count() as u64
 }
 
 fn histogram_bucket(interval_us: f64) -> usize {
@@ -136,6 +170,7 @@ fn stats(intervals: &[f64]) -> IntervalStats {
         median: percentile(&sorted, 0.5),
         p95: percentile(&sorted, 0.95),
         p99: percentile(&sorted, 0.99),
+        p99_9: percentile(&sorted, 0.999),
         max: *sorted.last().unwrap(),
         mean,
         stdev: variance.sqrt(),

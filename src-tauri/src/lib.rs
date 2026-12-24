@@ -486,6 +486,15 @@ struct ReportTimingLogEntry<'a> {
     result: &'a report_timing::ReportTiming,
 }
 
+#[derive(Serialize)]
+struct ReportTimingDetail<'a> {
+    timestamp_ms: u64,
+    model: MouseModel,
+    link: Option<Link>,
+    result: &'a report_timing::ReportTiming,
+    intervals_us: &'a [f64],
+}
+
 #[tauri::command]
 async fn measure_report_timing(
     app: AppHandle,
@@ -502,23 +511,26 @@ async fn measure_report_timing(
     })
     .await;
     set_busy(&app, &state, false);
-    let mut timing = joined.map_err(|e| e.to_string())??;
+    let (mut timing, intervals) = joined.map_err(|e| e.to_string())??;
     let (model, link) = {
         let g = state.inner.lock().unwrap();
         (g.status.model, g.status.link.clone())
     };
     if let Ok(log_dir) = app.path().app_log_dir() {
         if std::fs::create_dir_all(&log_dir).is_ok() {
+            let timestamp_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
             let log_path = log_dir.join("report-timing.log");
             let latest_path = log_dir.join("report-timing.json");
+            let detail_path = log_dir.join(format!("report-timing-detail-{timestamp_ms}.json"));
             timing.log_path = Some(log_path.display().to_string());
+            timing.detail_path = Some(detail_path.display().to_string());
             let entry = ReportTimingLogEntry {
-                timestamp_ms: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0),
+                timestamp_ms,
                 model,
-                link,
+                link: link.clone(),
                 result: &timing,
             };
             if let Ok(line) = serde_json::to_string(&entry) {
@@ -528,6 +540,15 @@ async fn measure_report_timing(
             }
             if let Ok(text) = serde_json::to_string_pretty(&entry) {
                 let _ = std::fs::write(&latest_path, text);
+            }
+            if let Ok(text) = serde_json::to_string(&ReportTimingDetail {
+                timestamp_ms,
+                model,
+                link,
+                result: &timing,
+                intervals_us: &intervals,
+            }) {
+                let _ = std::fs::write(&detail_path, text);
             }
         }
     }

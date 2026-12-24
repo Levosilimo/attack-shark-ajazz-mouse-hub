@@ -93,13 +93,19 @@ export const mock = {
           duration_ms: duration,
           reports: Math.round(duration / 1000),
           average_hz: 1000,
-          interval_us: { min: 997, median: 1000, p95: 1004, p99: 1008, max: 1012, mean: 1000, stdev: 1.9 },
+          interval_us: { min: 997, median: 1000, p95: 1004, p99: 1008, p99_9: 1011, max: 1012, mean: 1000, stdev: 1.9 },
+          gaps_gt_1ms: 0,
           gaps_gt_2ms: 0,
           gaps_gt_5ms: 0,
+          gaps_gt_8ms: 0,
+          gaps_gt_10ms: 0,
+          gaps_gt_16ms: 0,
+          foreground_ratio: 1,
           histogram,
           device_name: "mock mouse",
           warning: null,
           log_path: "mock://report-timing.log",
+          detail_path: "mock://report-timing-detail.json",
         });
       }
     }

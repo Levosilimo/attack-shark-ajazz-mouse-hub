@@ -82,6 +82,7 @@ export interface IntervalStats {
   median: number;
   p95: number;
   p99: number;
+  p99_9: number;
   max: number;
   mean: number;
   stdev: number;
@@ -93,12 +94,18 @@ export interface ReportTiming {
   reports: number;
   average_hz: number;
   interval_us: IntervalStats;
+  gaps_gt_1ms: number;
   gaps_gt_2ms: number;
   gaps_gt_5ms: number;
+  gaps_gt_8ms: number;
+  gaps_gt_10ms: number;
+  gaps_gt_16ms: number;
+  foreground_ratio: number;
   histogram: number[];
   device_name: string | null;
   warning: string | null;
   log_path: string | null;
+  detail_path: string | null;
 }
 
 export interface ReportTimingProgress { reports: number; elapsed_ms: number }

@@ -3,17 +3,21 @@ use crate::report_timing::ReportTiming;
 #[cfg(not(windows))]
 pub fn capture_report_timing(
     _duration_ms: u32,
-    _on_progress: impl FnMut(u64, u64),
-) -> Result<ReportTiming, String> {
+    _on_progress: impl FnMut(u64, u64) + Send,
+) -> Result<(ReportTiming, Vec<f64>), String> {
     Err("delivery timing test is only supported on Windows".into())
 }
 
 #[cfg(windows)]
 pub fn capture_report_timing(
     duration_ms: u32,
-    on_progress: impl FnMut(u64, u64) + 'static,
-) -> Result<ReportTiming, String> {
-    win::capture_report_timing(duration_ms, on_progress)
+    on_progress: impl FnMut(u64, u64) + Send + 'static,
+) -> Result<(ReportTiming, Vec<f64>), String> {
+    let handle = std::thread::spawn(move || win::capture_report_timing(duration_ms, on_progress));
+    match handle.join() {
+        Ok(result) => result,
+        Err(_) => Err("capture thread panicked".into()),
+    }
 }
 
 #[cfg(windows)]
@@ -26,15 +30,23 @@ mod win {
     use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    use windows_sys::Win32::System::Threading::{
+        AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, AvSetMmThreadPriority,
+        GetCurrentProcessId, GetCurrentThread, SetThreadInformation, SetThreadPriority,
+        ThreadPowerThrottling, AVRT_PRIORITY_CRITICAL, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE,
+        THREAD_PRIORITY_TIME_CRITICAL,
+    };
     use windows_sys::Win32::UI::Input::{
         GetRawInputData, GetRawInputDeviceInfoW, RegisterRawInputDevices, RAWINPUT, RAWINPUTDEVICE,
         RAWINPUTHEADER, RIDEV_INPUTSINK, RIDEV_REMOVE, RIDI_DEVICENAME, RID_INPUT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-        GetWindowLongPtrW, KillTimer, PostQuitMessage, RegisterClassExW, SetTimer,
-        SetWindowLongPtrW, TranslateMessage, UnregisterClassW, MSG, WNDCLASSEXW, WM_INPUT,
-        WM_TIMER, WS_OVERLAPPED,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
+        GetWindowLongPtrW, GetWindowThreadProcessId, HWND_MESSAGE, KillTimer,
+        MsgWaitForMultipleObjectsEx, PeekMessageW, RegisterClassExW, SetTimer, SetWindowLongPtrW,
+        TranslateMessage, UnregisterClassW, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
+        WNDCLASSEXW, WM_INPUT, WM_QUIT, WM_TIMER,
     };
 
     const CLASS_NAME: &str = "OpenMouseHubRawInputTiming";
@@ -54,6 +66,9 @@ mod win {
         duration_ticks: i64,
         on_progress: Box<dyn FnMut(u64, u64)>,
         finished: bool,
+        foreground_ticks: u64,
+        total_ticks: u64,
+        last_device: Option<HANDLE>,
     }
 
     impl CaptureContext {
@@ -74,15 +89,10 @@ mod win {
                 duration_ticks,
                 on_progress: Box::new(on_progress),
                 finished: false,
+                foreground_ticks: 0,
+                total_ticks: 0,
+                last_device: None,
             }
-        }
-
-        fn now(&self) -> i64 {
-            let mut value: i64 = 0;
-            unsafe {
-                QueryPerformanceCounter(&mut value);
-            }
-            value
         }
 
         fn elapsed_ms(&self, now: i64) -> u64 {
@@ -90,22 +100,27 @@ mod win {
             ((ticks as f64) * 1000.0 / self.frequency as f64).round() as u64
         }
 
-        fn record(&mut self, device: HANDLE) {
-            let now = self.now();
+        fn record(&mut self, device: HANDLE, now: i64) {
             if let Some(last) = self.last_report {
                 let interval_us = (now - last) as f64 * 1_000_000.0 / self.frequency as f64;
                 self.accumulator.push_interval_us(interval_us);
             }
             self.last_report = Some(now);
             self.reports = self.reports.saturating_add(1);
-            if !device.is_null() {
-                let name = unsafe { raw_device_name(device) };
-                self.accumulator.set_device_name(name);
+            if self.last_device != Some(device) {
+                self.last_device = Some(device);
+                if !device.is_null() {
+                    let name = unsafe { raw_device_name(device) };
+                    self.accumulator.set_device_name(name);
+                }
             }
         }
 
-        fn tick(&mut self) -> bool {
-            let now = self.now();
+        fn tick(&mut self, now: i64) -> bool {
+            self.total_ticks = self.total_ticks.saturating_add(1);
+            if is_foreground_process() {
+                self.foreground_ticks = self.foreground_ticks.saturating_add(1);
+            }
             let elapsed_ticks = now - self.started;
             if elapsed_ticks >= self.duration_ticks {
                 if !self.finished {
@@ -126,15 +141,65 @@ mod win {
         }
 
         fn emit_progress_now(&mut self) {
-            let now = self.now();
+            let now = qpc();
             self.last_progress = now;
             let elapsed = self.elapsed_ms(now);
             (self.on_progress)(self.reports, elapsed);
         }
+
     }
 
     fn wide(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn qpc() -> i64 {
+        let mut value: i64 = 0;
+        unsafe {
+            QueryPerformanceCounter(&mut value);
+        }
+        value
+    }
+
+    fn is_foreground_process() -> bool {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_null() {
+                return false;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            pid == GetCurrentProcessId()
+        }
+    }
+
+    fn boost_capture_thread() -> HANDLE {
+        unsafe {
+            let thread = GetCurrentThread();
+            SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL);
+            let state = THREAD_POWER_THROTTLING_STATE {
+                Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+                StateMask: 0,
+            };
+            SetThreadInformation(
+                thread,
+                ThreadPowerThrottling,
+                &state as *const _ as *const c_void,
+                size_of::<THREAD_POWER_THROTTLING_STATE>() as u32,
+            );
+            let mut index: u32 = 0;
+            let primary = wide("Pro Audio");
+            let mut handle = AvSetMmThreadCharacteristicsW(primary.as_ptr(), &mut index);
+            if handle.is_null() {
+                let fallback = wide("Games");
+                handle = AvSetMmThreadCharacteristicsW(fallback.as_ptr(), &mut index);
+            }
+            if !handle.is_null() {
+                AvSetMmThreadPriority(handle, AVRT_PRIORITY_CRITICAL);
+            }
+            handle
+        }
     }
 
     unsafe fn raw_device_name(device: HANDLE) -> Option<String> {
@@ -160,6 +225,7 @@ mod win {
         lparam: LPARAM,
     ) -> LRESULT {
         if msg == WM_INPUT {
+            let now = qpc();
             let raw_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CaptureContext;
             if !raw_ptr.is_null() && lparam != 0 {
                 let mut raw: RAWINPUT = std::mem::zeroed();
@@ -172,15 +238,16 @@ mod win {
                     size_of::<RAWINPUTHEADER>() as u32,
                 );
                 if result != 0 && result != u32::MAX {
-                    (*raw_ptr).record(raw.header.hDevice);
+                    (*raw_ptr).record(raw.header.hDevice, now);
                 }
             }
-            return 0;
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
         if msg == WM_TIMER && wparam == TIMER_ID {
             let raw_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CaptureContext;
-            if !raw_ptr.is_null() && (*raw_ptr).tick() {
-                PostQuitMessage(0);
+            if !raw_ptr.is_null() {
+                let now = qpc();
+                (*raw_ptr).tick(now);
             }
             return 0;
         }
@@ -190,17 +257,15 @@ mod win {
     pub fn capture_report_timing(
         duration_ms: u32,
         on_progress: impl FnMut(u64, u64) + 'static,
-    ) -> Result<ReportTiming, String> {
+    ) -> Result<(ReportTiming, Vec<f64>), String> {
         let mut frequency: i64 = 0;
-        let mut started: i64 = 0;
         unsafe {
             if QueryPerformanceFrequency(&mut frequency) == 0 || frequency <= 0 {
                 return Err("QueryPerformanceFrequency failed".into());
             }
-            if QueryPerformanceCounter(&mut started) == 0 {
-                return Err("QueryPerformanceCounter failed".into());
-            }
         }
+        let started = qpc();
+        let mmcss = boost_capture_thread();
 
         let class = wide(CLASS_NAME);
         let title = wide(WINDOW_TITLE);
@@ -218,6 +283,11 @@ mod win {
         if !registered {
             let err = std::io::Error::last_os_error();
             if err.raw_os_error() != Some(1410) {
+                if !mmcss.is_null() {
+                    unsafe {
+                        AvRevertMmThreadCharacteristics(mmcss);
+                    }
+                }
                 return Err(format!("RegisterClassExW failed: {err}"));
             }
         }
@@ -235,12 +305,12 @@ mod win {
                 0,
                 class.as_ptr(),
                 title.as_ptr(),
-                WS_OVERLAPPED,
                 0,
                 0,
                 0,
                 0,
-                ptr::null_mut(),
+                0,
+                HWND_MESSAGE,
                 ptr::null_mut(),
                 hinstance,
                 ptr::null_mut(),
@@ -249,6 +319,11 @@ mod win {
         if hwnd.is_null() {
             let err = std::io::Error::last_os_error();
             cleanup_class(registered);
+            if !mmcss.is_null() {
+                unsafe {
+                    AvRevertMmThreadCharacteristics(mmcss);
+                }
+            }
             return Err(format!("CreateWindowExW failed: {err}"));
         }
 
@@ -267,6 +342,11 @@ mod win {
                 DestroyWindow(hwnd);
             }
             cleanup_class(registered);
+            if !mmcss.is_null() {
+                unsafe {
+                    AvRevertMmThreadCharacteristics(mmcss);
+                }
+            }
             return Err(format!("RegisterRawInputDevices failed: {err}"));
         }
 
@@ -297,23 +377,41 @@ mod win {
                 DestroyWindow(hwnd);
             }
             cleanup_class(registered);
+            if !mmcss.is_null() {
+                unsafe {
+                    AvRevertMmThreadCharacteristics(mmcss);
+                }
+            }
             return Err(format!("SetTimer failed: {err}"));
         }
 
         let mut message: MSG = unsafe { std::mem::zeroed() };
         let mut loop_error = None;
-        loop {
-            let result = unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) };
-            if result == 0 {
-                break;
-            }
-            if result < 0 {
+        'outer: loop {
+            let wait = unsafe {
+                MsgWaitForMultipleObjectsEx(
+                    0,
+                    ptr::null(),
+                    u32::MAX,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                )
+            };
+            if wait == u32::MAX {
                 loop_error = Some(std::io::Error::last_os_error().to_string());
                 break;
             }
-            unsafe {
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
+            while unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+                if message.message == WM_QUIT {
+                    break 'outer;
+                }
+                unsafe {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+                if unsafe { (*context_ptr).finished } {
+                    break 'outer;
+                }
             }
         }
 
@@ -330,6 +428,11 @@ mod win {
             DestroyWindow(hwnd);
         }
         cleanup_class(registered);
+        if !mmcss.is_null() {
+            unsafe {
+                AvRevertMmThreadCharacteristics(mmcss);
+            }
+        }
 
         let context = unsafe { Box::from_raw(context_ptr) };
         if let Some(error) = loop_error {
@@ -340,12 +443,19 @@ mod win {
             reports,
             on_progress,
             finished,
+            foreground_ticks,
+            total_ticks,
             ..
         } = *context;
         if !finished {
             let mut on_progress = on_progress;
             on_progress(reports, duration_ms as u64);
         }
-        Ok(accumulator.finish(reports, duration_ms as u64))
+        let foreground_ratio = if total_ticks == 0 {
+            1.0
+        } else {
+            foreground_ticks as f64 / total_ticks as f64
+        };
+        Ok(accumulator.finish_with_intervals(reports, duration_ms as u64, foreground_ratio))
     }
 }
