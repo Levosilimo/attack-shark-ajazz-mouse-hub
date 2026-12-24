@@ -551,7 +551,7 @@ Commands (`invoke`):
 | `read_from_device` | - | `Profile` (experimental, §15) |
 | `fix_permissions` | - | - (Linux: install udev rule with `pkexec`) |
 | `preview_packets` | `profile` | `[(section, hex)]` |
-| `measure_report_timing` | `duration_ms` (1000–30000; UI uses 10000) | `ReportTiming` (Windows only; sets device busy while running) |
+| `measure_report_timing` | `duration_ms` (1000–30000; UI uses 10000) | `ReportTiming` `{..., log_path}` (Windows only; sets device busy while running; appends to `app_log_dir()/report-timing.log` JSONL and writes the latest `report-timing.json` with timestamp, model, link, result) |
 
 Events received with `listen` include `device-status` (`Status`), `device-event` (`MonitorMsg`), `apply-progress` (`{done, total}`), and `report-timing-progress` (`{reports, elapsed_ms}`).
 
@@ -725,4 +725,5 @@ Discrepancies resolved with evidence from the official binary:
 - Windows-only Raw Input capture in `src-tauri/src/raw_input_windows.rs`: creates a hidden top-level window, registers mouse usage page `0x01` / usage `0x02` with `RIDEV_INPUTSINK`, timestamps each `WM_INPUT` with `QueryPerformanceCounter` immediately after `GetRawInputData`, stops after the requested duration with a 25 ms `WM_TIMER`, and emits progress every 100 ms. It requires no admin rights, driver, ETW session, or system tweak, and runs while the app marks itself busy (Apply/reset disabled).
 - `src-tauri/src/report_timing.rs` aggregates intervals in microseconds: `reports`, `average_hz` (from mean interval), min/median/p95/p99/max/mean/stdev, gaps >2 ms and >5 ms, and a 61-bin histogram (50 µs bars covering <3 ms, last bin ≥3 ms). It warns when 0 or fewer than 20 reports arrive. Best-effort device name uses `GetRawInputDeviceInfoW`.
 - UI: Sensor view card "Report delivery timing" with a 10 s run, live progress, stats grid, histogram bars, and explicit text that this measures host delivery timing, not click-to-photon or sensor latency. The button is disabled off Windows.
+- Persistence: every completed run appends a JSONL entry `{timestamp_ms, model, link, result}` to `app_log_dir()/report-timing.log` and writes the latest pretty copy to `report-timing.json`; `ReportTiming.log_path` carries the log file path back to the UI.
 - Verification: Rust unit tests cover empty capture, steady 1000 Hz intervals, gap counting/histogram overflow, interpolated percentiles, jitter stdev, bucket boundaries, invalid intervals and battery logic (9/9 pass on Windows). Smoke test of the built probe: 1.2 s idle -> 0 reports + warning; OS-injected motion over 2 s -> 99 reports, 61.6 Hz average, clean exit (the initial double-free in cleanup was fixed by using `Box::into_raw`). Live X1 hardware movement result is pending user interaction; the test is read-only.

@@ -99,6 +99,7 @@ export const mock = {
           histogram,
           device_name: "mock mouse",
           warning: null,
+          log_path: "mock://report-timing.log",
         });
       }
     }

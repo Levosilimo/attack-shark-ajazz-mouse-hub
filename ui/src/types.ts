@@ -98,6 +98,7 @@ export interface ReportTiming {
   histogram: number[];
   device_name: string | null;
   warning: string | null;
+  log_path: string | null;
 }
 
 export interface ReportTimingProgress { reports: number; elapsed_ms: number }

@@ -2,9 +2,11 @@ mod raw_input_windows;
 mod report_timing;
 mod store;
 
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -476,6 +478,14 @@ struct ReportTimingProgress {
     elapsed_ms: u64,
 }
 
+#[derive(Serialize)]
+struct ReportTimingLogEntry<'a> {
+    timestamp_ms: u64,
+    model: MouseModel,
+    link: Option<Link>,
+    result: &'a report_timing::ReportTiming,
+}
+
 #[tauri::command]
 async fn measure_report_timing(
     app: AppHandle,
@@ -492,7 +502,36 @@ async fn measure_report_timing(
     })
     .await;
     set_busy(&app, &state, false);
-    joined.map_err(|e| e.to_string())?
+    let mut timing = joined.map_err(|e| e.to_string())??;
+    let (model, link) = {
+        let g = state.inner.lock().unwrap();
+        (g.status.model, g.status.link.clone())
+    };
+    if let Ok(log_dir) = app.path().app_log_dir() {
+        if std::fs::create_dir_all(&log_dir).is_ok() {
+            let log_path = log_dir.join("report-timing.log");
+            let latest_path = log_dir.join("report-timing.json");
+            timing.log_path = Some(log_path.display().to_string());
+            let entry = ReportTimingLogEntry {
+                timestamp_ms: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0),
+                model,
+                link,
+                result: &timing,
+            };
+            if let Ok(line) = serde_json::to_string(&entry) {
+                if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {
+                    let _ = writeln!(file, "{line}");
+                }
+            }
+            if let Ok(text) = serde_json::to_string_pretty(&entry) {
+                let _ = std::fs::write(&latest_path, text);
+            }
+        }
+    }
+    Ok(timing)
 }
 
 #[tauri::command]

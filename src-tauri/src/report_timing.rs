@@ -40,6 +40,7 @@ pub struct ReportTiming {
     pub histogram: Vec<u32>,
     pub device_name: Option<String>,
     pub warning: Option<String>,
+    pub log_path: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -93,6 +94,7 @@ impl Accumulator {
             histogram,
             device_name: self.device_name,
             warning,
+            log_path: None,
         }
     }
 }

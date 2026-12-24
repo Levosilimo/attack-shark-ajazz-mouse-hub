@@ -770,6 +770,7 @@ function reportTimingResultBlock(result: ReportTiming) {
     h("div", { class: "hist" }, ...bars),
     h("p", { class: "note" }, t("timing_hist")),
     result.device_name ? h("p", { class: "note" }, `${t("timing_device")}: ${result.device_name}`) : null,
+    result.log_path ? h("p", { class: "note" }, `${t("timing_log")}: ${result.log_path}`) : null,
   );
 }
 
