@@ -44,6 +44,9 @@ pub struct ReportTiming {
     pub gaps_gt_10ms: u64,
     pub gaps_gt_16ms: u64,
     pub foreground_ratio: f64,
+    pub rim_input_reports: u64,
+    pub rim_inputsink_reports: u64,
+    pub ignored_reports: u64,
     pub histogram: Vec<u32>,
     pub device_name: Option<String>,
     pub warning: Option<String>,
@@ -55,6 +58,9 @@ pub struct ReportTiming {
 pub struct Accumulator {
     intervals_us: Vec<f64>,
     device_name: Option<String>,
+    rim_input_reports: u64,
+    rim_inputsink_reports: u64,
+    ignored_reports: u64,
 }
 
 impl Accumulator {
@@ -72,6 +78,18 @@ impl Accumulator {
         if self.device_name.is_none() {
             self.device_name = name;
         }
+    }
+
+    pub fn note_rim_code(&mut self, code: usize) {
+        match code {
+            0 => self.rim_input_reports = self.rim_input_reports.saturating_add(1),
+            1 => self.rim_inputsink_reports = self.rim_inputsink_reports.saturating_add(1),
+            _ => {}
+        }
+    }
+
+    pub fn note_ignored(&mut self) {
+        self.ignored_reports = self.ignored_reports.saturating_add(1);
     }
 
     #[cfg(test)]
@@ -119,6 +137,9 @@ impl Accumulator {
             gaps_gt_10ms,
             gaps_gt_16ms,
             foreground_ratio: foreground_ratio.clamp(0.0, 1.0),
+            rim_input_reports: self.rim_input_reports,
+            rim_inputsink_reports: self.rim_inputsink_reports,
+            ignored_reports: self.ignored_reports,
             histogram,
             device_name: self.device_name,
             warning,

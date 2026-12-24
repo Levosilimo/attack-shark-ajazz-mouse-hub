@@ -4,6 +4,7 @@ use crate::report_timing::ReportTiming;
 pub fn capture_report_timing(
     _duration_ms: u32,
     _on_progress: impl FnMut(u64, u64) + Send,
+    _filter: Vec<String>,
 ) -> Result<(ReportTiming, Vec<f64>), String> {
     Err("delivery timing test is only supported on Windows".into())
 }
@@ -12,8 +13,9 @@ pub fn capture_report_timing(
 pub fn capture_report_timing(
     duration_ms: u32,
     on_progress: impl FnMut(u64, u64) + Send + 'static,
+    filter: Vec<String>,
 ) -> Result<(ReportTiming, Vec<f64>), String> {
-    let handle = std::thread::spawn(move || win::capture_report_timing(duration_ms, on_progress));
+    let handle = std::thread::spawn(move || win::capture_report_timing(duration_ms, on_progress, filter));
     match handle.join() {
         Ok(result) => result,
         Err(_) => Err("capture thread panicked".into()),
@@ -24,6 +26,7 @@ pub fn capture_report_timing(
 mod win {
     use super::*;
     use crate::report_timing::Accumulator;
+    use std::collections::HashMap;
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::ptr;
@@ -68,7 +71,8 @@ mod win {
         finished: bool,
         foreground_ticks: u64,
         total_ticks: u64,
-        last_device: Option<HANDLE>,
+        filter: Vec<String>,
+        device_names: HashMap<usize, Option<String>>,
     }
 
     impl CaptureContext {
@@ -77,6 +81,7 @@ mod win {
             frequency: i64,
             started: i64,
             on_progress: impl FnMut(u64, u64) + 'static,
+            filter: Vec<String>,
         ) -> Self {
             let duration_ticks = (duration_ms as f64 * frequency as f64 / 1000.0).round() as i64;
             Self {
@@ -91,7 +96,8 @@ mod win {
                 finished: false,
                 foreground_ticks: 0,
                 total_ticks: 0,
-                last_device: None,
+                filter,
+                device_names: HashMap::new(),
             }
         }
 
@@ -100,19 +106,22 @@ mod win {
             ((ticks as f64) * 1000.0 / self.frequency as f64).round() as u64
         }
 
-        fn record(&mut self, device: HANDLE, now: i64) {
+        fn record(&mut self, now: i64) {
             if let Some(last) = self.last_report {
                 let interval_us = (now - last) as f64 * 1_000_000.0 / self.frequency as f64;
                 self.accumulator.push_interval_us(interval_us);
             }
             self.last_report = Some(now);
             self.reports = self.reports.saturating_add(1);
-            if self.last_device != Some(device) {
-                self.last_device = Some(device);
-                if !device.is_null() {
-                    let name = unsafe { raw_device_name(device) };
-                    self.accumulator.set_device_name(name);
-                }
+        }
+
+        fn filter_allows(&self, name: Option<&str>) -> bool {
+            if self.filter.is_empty() {
+                return true;
+            }
+            match name {
+                Some(name) => self.filter.iter().any(|pattern| name.contains(pattern)),
+                None => false,
             }
         }
 
@@ -238,7 +247,27 @@ mod win {
                     size_of::<RAWINPUTHEADER>() as u32,
                 );
                 if result != 0 && result != u32::MAX {
-                    (*raw_ptr).record(raw.header.hDevice, now);
+                    let ctx = &mut *raw_ptr;
+                    let device = raw.header.hDevice;
+                    let key = device as usize;
+                    let name = ctx
+                        .device_names
+                        .entry(key)
+                        .or_insert_with(|| {
+                            if device.is_null() {
+                                None
+                            } else {
+                                unsafe { raw_device_name(device) }
+                            }
+                        })
+                        .clone();
+                    if ctx.filter_allows(name.as_deref()) {
+                        ctx.accumulator.note_rim_code(wparam);
+                        ctx.accumulator.set_device_name(name);
+                        ctx.record(now);
+                    } else {
+                        ctx.accumulator.note_ignored();
+                    }
                 }
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -257,6 +286,7 @@ mod win {
     pub fn capture_report_timing(
         duration_ms: u32,
         on_progress: impl FnMut(u64, u64) + 'static,
+        filter: Vec<String>,
     ) -> Result<(ReportTiming, Vec<f64>), String> {
         let mut frequency: i64 = 0;
         unsafe {
@@ -355,6 +385,7 @@ mod win {
             frequency,
             started,
             on_progress,
+            filter,
         )));
         unsafe {
             (*context_ptr).emit_progress_now();

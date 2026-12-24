@@ -495,6 +495,21 @@ struct ReportTimingDetail<'a> {
     intervals_us: &'a [f64],
 }
 
+fn timing_device_filter(model: MouseModel) -> Vec<String> {
+    let spec = model.spec();
+    let mut patterns = Vec::new();
+    for &vendor in spec.vendor_ids {
+        for pids in [spec.wired_pids, spec.dongle_pids, spec.ble_pids] {
+            for &pid in pids {
+                patterns.push(format!("VID_{vendor:04X}&PID_{pid:04X}"));
+            }
+        }
+    }
+    patterns.sort();
+    patterns.dedup();
+    patterns
+}
+
 #[tauri::command]
 async fn measure_report_timing(
     app: AppHandle,
@@ -503,11 +518,19 @@ async fn measure_report_timing(
     let state = app.state::<AppState>();
     let duration_ms = duration_ms.clamp(1_000, 30_000);
     let app2 = app.clone();
+    let filter = {
+        let g = state.inner.lock().unwrap();
+        timing_device_filter(g.status.model)
+    };
     set_busy(&app, &state, true);
     let joined = tauri::async_runtime::spawn_blocking(move || {
-        raw_input_windows::capture_report_timing(duration_ms, move |reports, elapsed_ms| {
-            let _ = app2.emit("report-timing-progress", ReportTimingProgress { reports, elapsed_ms });
-        })
+        raw_input_windows::capture_report_timing(
+            duration_ms,
+            move |reports, elapsed_ms| {
+                let _ = app2.emit("report-timing-progress", ReportTimingProgress { reports, elapsed_ms });
+            },
+            filter,
+        )
     })
     .await;
     set_busy(&app, &state, false);

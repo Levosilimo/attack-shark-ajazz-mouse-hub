@@ -101,6 +101,9 @@ export interface ReportTiming {
   gaps_gt_10ms: number;
   gaps_gt_16ms: number;
   foreground_ratio: number;
+  rim_input_reports: number;
+  rim_inputsink_reports: number;
+  ignored_reports: number;
   histogram: number[];
   device_name: string | null;
   warning: string | null;
